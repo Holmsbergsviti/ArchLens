@@ -14,7 +14,8 @@ const QUANTITY = /stock|balance|quantity|qty|amount|available|inventory|credit|r
 const POLLING = /^\s*(true|1)\s*$|tick|cancellation|stopping|sleep|poll|delay|running|shutdown|isAlive|!\s*\w*(stop|cancel)/i;
 // calls that only read: they do not change the object they are called on
 const PURE_CALL = /^(get|is|has|can|should|contains|equals|size|length|count|to[A-Z]|as[A-Z]|find|lookup|peek|keys|values|items|startswith|endswith|format|strip|lower|upper|trim|stream|map|filter|orElse|of|valueOf|hashCode|compare|matches|debug|info|warn|warning|error|trace|log)/i;
-const TX_BODY = /\bBeginTransaction(Async)?\b|\bTransactionScope\b|\$transaction\s*\(|transaction\.atomic|\bstartTransaction\s*\(|\bsession\.begin\s*\(|\bwithTransaction\s*\(|\bTransactionTemplate\b|\btransactionTemplate\.execute/;
+const SEEDISH = /seed|demo|fixture|sample_data|populate|migrat|faker|load_?data|bootstrap_?data/i;
+const TX_BODY =/\bBeginTransaction(Async)?\b|\bTransactionScope\b|\$transaction\s*\(|transaction\.atomic|\bstartTransaction\s*\(|\bsession\.begin\s*\(|\bwithTransaction\s*\(|\bTransactionTemplate\b|\btransactionTemplate\.execute/;
 
 function isTransactional(u, m) {
   const anns = [].concat(m.annotations || [], u.annotations || []).map(a => a.name);
@@ -80,9 +81,13 @@ function analyzeMethod(u, m, ctx) {
   // events with their effects, in source order
   const events = (m.events || []).filter(ev => ev.pos >= 0 && ev.kind !== 'ignored').map(ev => ({ ev, fx: ctx.fx.effectsOfEvent(u, ev) })).sort((a, b) => a.ev.pos - b.ev.pos);
   const placed = events.map(e => ({ ...e, path: logic.locate(tree, e.ev.pos) }));
+  // seed, demo and fixture code fills a database once: batching and guards do not matter there
+  const scratch = SEEDISH.test(m.name) || SEEDISH.test(u.file || '');
+  ctx = Object.assign({}, ctx, { scratch });
 
   // ---- rule: database writes / remote calls inside loops
   for (const e of placed) {
+    if (scratch) break;
     const loop = e.path.find(nd => nd.t === 'loop' && e.ev.pos >= (nd.bodyStart != null ? nd.bodyStart : nd.headEnd) && !POLLING.test(nd.head || ''));
     if (!loop) continue;
     const sqlW = e.fx.find(f => f.type === 'sql' && f.write), sqlR = e.fx.find(f => f.type === 'sql' && !f.write);
@@ -167,8 +172,17 @@ function analyzeMethod(u, m, ctx) {
     }
   });
 
-  // ---- solver: dead branches, shadowed else-ifs, values that can go negative
-  ctx.stats.conditions += solve(tree, m, add, ctx);
+  // ---- money truncated to cents instead of rounded
+  moneyTruncation(u, m, add);
+
+  // ---- day counts that leave out the last day
+  dayCount(u, m, tree, add, ctx);
+
+  // ---- read, check, then write the read value back (lost update / TOCTOU)
+  readCheckWrite(u, m, tree, add, tx);
+
+  // ---- solver: dead branches, shadowed else-ifs, values that can go negative, inputs without a lower bound
+  ctx.stats.conditions += solve(tree, m, add, ctx, u);
 
   // ---- rule (Spring): self-invocation of @Transactional / @Async bypasses the proxy
   if (u.lang === 'java' || u.lang === 'kotlin') {
@@ -184,11 +198,15 @@ function analyzeMethod(u, m, ctx) {
 }
 
 // ---------------------------------------------------------------- solver pass
-function solve(tree, m, add, ctx) {
+function solve(tree, m, add, ctx, u) {
   let count = 0;
   const parsed = new Map();
-  const cond = text => { if (!parsed.has(text)) parsed.set(text, solver.parseCondition(text)); return parsed.get(text); };
+  const consts = u ? moduleConsts(u) : {};
+  const subst = text => Object.keys(consts).length ? String(text).replace(/(^|[^.\w$])([A-Z][A-Z0-9_]+)\b(?!\s*\()/g, (all, pre, name) => name in consts ? pre + consts[name] : all) : text;
+  const cond = text => { if (!parsed.has(text)) parsed.set(text, solver.parseCondition(subst(text))); return parsed.get(text); };
   const body = m.body || '';
+  // values that come straight from the request: {name -> {pos, checks: [if nodes], uses: [{nd, path}]}}
+  const inputs = inputVars(m, body);
 
   function assigned(stmtText) {
     const out = new Set();
@@ -205,6 +223,7 @@ function solve(tree, m, add, ctx) {
       if (nd.t === 'if') {
         const c = cond(nd.cond); count++;
         const f = c.f;
+        for (const [v, inp] of inputs) if (nd.start > inp.pos && wordIn(v, nd.cond)) inp.checks.push({ nd, exact: c.exact, numeric: solver.termsOf(f).has(solver.normTerm(v)) && /[<>]/.test(subst(nd.cond)) });
         const canTrue = solver.satisfiable(path.concat([f]));
         const canFalse = solver.satisfiable(path.concat([solver.not(f)]));
         if (canTrue === false) add('dead-branch', 'error', 'Condition can never be true', `“${short(nd.cond, 70)}” is always false here${path.length ? ' given the checks before it' : ''}, so this branch never runs.`, nd.start, { solver: true });
@@ -225,7 +244,9 @@ function solve(tree, m, add, ctx) {
       }
       if (nd.t === 'stmt' || nd.t === 'return') {
         const text = body.slice(nd.start, nd.end);
-        negative(nd, text, path);
+        if (!ctx.scratch) negative(nd, text, path);
+        const code = text.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
+        if (!REPORTING.test(code)) for (const [v, inp] of inputs) if (nd.start > inp.end && wordIn(v, code)) inp.uses.push({ nd, path, text: code });
         const as = assigned(text);
         if (as.size) path = forget(path, as);
         if (nd.kids) block(nd.kids, path);
@@ -257,7 +278,174 @@ function solve(tree, m, add, ctx) {
     if (r === true) add('can-go-negative', 'warn', 'Value can go negative', `${short(target, 40)} is reduced by ${short(minus, 30)} with no check that it stays at or above zero${path.length ? ' (the checks before it do not rule this out)' : ''}. Guard it, e.g. if (${short(target, 30)} < ${short(minus, 20)}) throw …`, nd.start, { solver: true });
   }
   block(tree, []);
+
+  // a number from the request that is checked from above (or used in a price) but never from below:
+  // a negative value passes every check
+  for (const [v, inp] of inputs) {
+    if (!inp.uses.length) continue;
+    if (inp.checks.some(c => !c.exact)) continue;            // a check we cannot read: do not guess
+    const upper = inp.checks.find(c => c.numeric);
+    const arith = inp.uses.find(x => new RegExp(`(^|[^\\w.$])${esc(v)}\\s*[*]|[*-]\\s*${esc(v)}\\b`).test(x.text));
+    if (!upper && !arith) continue;
+    const neg = solver.parseCondition(`${solver.normTerm(v)} < 0`).f;
+    const bad = inp.uses.find(x => solver.satisfiable(x.path.concat([neg])) === true);
+    count++;
+    if (!bad) continue;
+    const ex = /qty|quantity|count|units|seats|tickets|days|nights/i.test(v) ? '-3' : '-100';
+    if (upper) add('missing-lower-bound', 'warn', 'Input has no lower bound', `${v} comes from the request and is checked with “${short(upper.nd.cond, 60)}”, but nothing stops it from being zero or negative (e.g. ${v} = ${ex}). A negative ${v} passes every check and turns totals, prices or stock changes around. Add a check such as ${v} < 1 → reject.`, upper.nd.start, { solver: true });
+    else add('missing-lower-bound', 'warn', 'Input used in arithmetic without a range check', `${v} comes from the request and is used in “${short(arith.text, 60)}” with no check that it is positive (e.g. ${v} = ${ex}). A negative value turns the result around. Reject values below 1 (or 0) first.`, arith.nd.start, { solver: true });
+  }
   return count;
+}
+
+// numbers named in the file: Python MAX_DAYS = 30, Java static final int MAX = 5, JS const MAX = 5
+function moduleConsts(u) {
+  if (u._consts) return u._consts;
+  const text = u.fileText || u.text || '';
+  const out = {}, dup = new Set();
+  const put = (k, v) => { if (k in out && out[k] !== v) dup.add(k); out[k] = v; };
+  let x;
+  const py = /^([A-Z][A-Z0-9_]+)\s*(?::\s*\w+\s*)?=\s*(-?\d+(?:\.\d+)?)\s*(?:#.*)?$/gm;
+  while ((x = py.exec(text))) put(x[1], x[2]);
+  const cl = /\b(?:const|final|val|readonly|static)\s+(?:[\w<>[\]]+\s+)*?([A-Z][A-Z0-9_]+)\s*(?::\s*\w+\s*)?=\s*(-?\d+(?:\.\d+)?)[lLfFdDmM]?\s*[;\n,]/g;
+  while ((x = cl.exec(text))) put(x[1], x[2]);
+  for (const k of dup) delete out[k];
+  u._consts = out;
+  return out;
+}
+
+// variables assigned straight from request input, with a name that suggests an amount
+const INPUT_SRC = /\brequest\.(form|args|values|json|get_json|data|query_params|POST|GET|params|body|query|getParameter)\b|(^|[^\w.])(form|payload|params|args|body|query|data)\s*(\.get\s*\(|\[)|\breq\.(body|query|params)\b|\bctx\.(request\.body|query|params)\b|\bRequest\.(Form|Query)\b/;
+const AMOUNT_NAME = /stock|balance|quantity|qty|amount|price|cost|cents|total|count|units|seats|tickets|points|credit|days|nights|hours|limit|num_|number|deposit|fee|discount/i;
+function inputVars(m, body) {
+  const out = new Map();
+  const lines = /(^|\n)[ \t]*(?:(?:const|let|var|final|val|int|long|double|float|decimal|var)[ \t]+)?([A-Za-z_$][\w$]*)[ \t]*(?::[ \t]*[\w.[\]]+[ \t]*)?=(?![=>])[ \t]*([^\n;]*)/g;
+  const count = new Map();
+  let x;
+  while ((x = lines.exec(body))) {
+    const name = x[2];
+    count.set(name, (count.get(name) || 0) + 1);
+    if (!INPUT_SRC.test(x[3]) || !AMOUNT_NAME.test(name)) continue;
+    if (!out.has(name)) out.set(name, { pos: x.index + x[1].length, end: x.index + x[0].length, checks: [], uses: [] });
+  }
+  // const { qty, price } = req.body
+  const dz = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(req\.(?:body|query|params)|request\.(?:body|json))/g;
+  while ((x = dz.exec(body))) for (const p of x[1].split(',')) {
+    const name = p.split(':').pop().split('=')[0].trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(name) && AMOUNT_NAME.test(name) && !out.has(name)) { out.set(name, { pos: x.index, end: x.index + x[0].length, checks: [], uses: [] }); count.set(name, 1); }
+  }
+  // reassigned later (clamped, converted, defaulted): too hard to follow, skip
+  for (const k of Array.from(out.keys())) if (count.get(k) > 1 || new RegExp(`\\b(max|abs|clamp|Math\\.max|Math\\.abs|coerceAtLeast)\\s*\\([^)]*\\b${esc(k)}\\b`).test(body)) out.delete(k);
+  return out;
+}
+const REPORTING = /^\s*(?:return\s+)?(?:flash|print|log\w*|logger\.\w+|logging\.\w+|console\.\w+|abort|raise|throw|redirect|render_template|res\.(?:status|send|json)|messages\.\w+)\b/;
+const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const wordIn = (v, text) => new RegExp(`(^|[^\\w.$])${esc(v)}\\b`).test(text);
+
+// int(amount * 100): float to cents by cutting off the fraction (19.99 -> 1998)
+const TRUNC = [
+  /\bint\s*\(\s*([^()\n]*?(?:\([^()\n]*\)[^()\n]*?)?)\s*\*\s*100(?:\.0)?\s*\)/g,
+  /\bint\s*\(\s*100(?:\.0)?\s*\*\s*([^()\n]+?)\s*\)/g,
+  /\bMath\.(?:floor|trunc)\s*\(\s*([^()\n]+?)\s*\*\s*100\s*\)/g,
+  /\bMath\.(?:floor|trunc)\s*\(\s*100\s*\*\s*([^()\n]+?)\s*\)/g,
+  /\bparseInt\s*\(\s*([^()\n]+?)\s*\*\s*100\s*\)/g,
+  /\(\s*(?:int|long|Int32|Int64)\s*\)\s*\(\s*([^()\n]+?)\s*\*\s*100(?:\.0)?[dDfFmM]?\s*\)/g,
+  /\(\s*([^()\n]+?)\s*\*\s*100(?:\.0)?\s*\)\s*\.(?:toInt|toLong|intValue|longValue)\s*\(\s*\)/g,
+  /\(\s*([^()\n]+?)\s*\*\s*100(?:\.0)?\s*\)\s*\|\s*0\b/g
+];
+const MONEY = /money|cent|price|amount|cost|rate|total|fee|balance|pay|charge|dollar|euro|usd|eur|wallet|tax|discount|refund|deposit/i;
+function moneyTruncation(u, m, add) {
+  const body = m.body || '';
+  if (!/100/.test(body)) return;
+  const fix = { python: 'round(x * 100) or Decimal(x).quantize(…)', java: 'Math.round(x * 100) or BigDecimal.setScale(2, RoundingMode.HALF_UP)', kotlin: '(x * 100).roundToLong() or BigDecimal', cs: 'Math.Round(x * 100) or decimal', js: 'Math.round(x * 100)', ts: 'Math.round(x * 100)' }[u.lang] || 'rounding';
+  for (const re of TRUNC) {
+    re.lastIndex = 0; let x;
+    while ((x = re.exec(body))) {
+      const what = x[1] || '';
+      if (/round/i.test(what)) continue;
+      const lineText = body.slice(body.lastIndexOf('\n', x.index) + 1, body.indexOf('\n', x.index) >>> 0);
+      if (!MONEY.test(what) && !MONEY.test(m.name) && !MONEY.test(lineText) && !/float|double|parseFloat|Number\(/i.test(body)) continue;
+      add('money-truncation', 'warn', 'Money truncated instead of rounded', `${short(x[0], 50)} cuts the fraction off. Floating point stores 19.99 as 19.98999…, so it becomes 1998 cents: amounts lose a cent. Round instead: ${fix}.`, x.index);
+    }
+  }
+}
+
+// (end - start).days counts the nights between two dates, not the days of an inclusive range
+const DAYS_DIFF = /\(\s*([\w.$[\]"']+)\s*-\s*([\w.$[\]"']+)\s*\)\s*\.\s*(days|Days|TotalDays)\b|\bChronoUnit\.DAYS\.between\s*\(|\bDAYS\.between\s*\(|\bdifferenceIn(?:Calendar)?Days\s*\(|\bPeriod\.between\s*\([^)]*\)\.(?:getDays\(\)|days)|\)\s*\/\s*(?:86400000|864e5|86_400_000|\(\s*1000\s*\*\s*60\s*\*\s*60\s*\*\s*24\s*\)|\(\s*24\s*\*\s*60\s*\*\s*60\s*\*\s*1000\s*\))|\.Subtract\([^)]*\)\.(?:Days|TotalDays)\b/;
+const BILLING = /bill|charge|rental|rent|price|cost|fee|invoice|pay|total|inclusive|first and last|each day|per day|daily/i;
+function dayCount(u, m, tree, add, ctx) {
+  const body = m.body || '';
+  if (!DAYS_DIFF.test(body)) return;
+  const context = `${m.name} ${m.doc || ''} ${body.slice(0, 400)}`;
+  logic.walk(tree, nd => {
+    if (nd.t !== 'return' && nd.t !== 'stmt') return;
+    const text = body.slice(nd.start, nd.end);
+    const d = DAYS_DIFF.exec(text);
+    if (!d) return;
+    if (/[<>]=?|==|!=/.test(text.replace(/=>|->/g, ''))) return;               // a comparison, not a count
+    if (/\+\s*1\b|1\s*\+/.test(text)) return;                                    // already inclusive
+    let target = m.name;
+    if (nd.t === 'stmt') { const a = /^\s*(?:(?:const|let|var|val|int|long)\s+)?([\w$.]+)\s*=(?!=)/.exec(text); if (!a) return; target = a[1]; }
+    const name = `${target} ${m.name}`;
+    if (!/day/i.test(name) || /night/i.test(name + ' ' + (m.doc || ''))) return;
+    const callers = (ctx.callers && ctx.callers(u, m)) || [];
+    const usedBy = callers.length ? ` Used by ${callers.slice(0, 3).map(c => `${c.unit}.${c.method}() (${c.file.split('/').pop()}:${c.line})`).join(', ')}.` : '';
+    const billed = BILLING.test(context) || callers.some(c => /\*/.test(c.text || ''));
+    add('day-off-by-one', billed ? 'warn' : 'info', 'Day count leaves out the last day', `${short(d[0], 40)} counts the days between the two dates, not the days from the first to the last one: the same day gives 0 and a 3-day range gives 2. If both the first and the last day count (rentals, bookings, per-day billing), add 1.${usedBy}`, nd.start);
+  });
+}
+
+// SELECT balance … if balance < x … UPDATE … SET balance = ? (with the value read earlier)
+function readCheckWrite(u, m, tree, add, tx) {
+  const body = m.body || '';
+  if (!/\bUPDATE\b/i.test(body) || !/\bSELECT\b/i.test(body)) return;
+  if (/FOR\s+(NO\s+KEY\s+)?UPDATE|select_for_update|with_for_update|\bUPDLOCK\b|LockModeType|SERIALIZABLE|\bforUpdate\s*\(|lockForUpdate/i.test(body)) return;
+  if ((m.annotations || []).some(a => /^Lock$/.test(a.name))) return;
+  const reads = [];
+  const sel = /\bSELECT\s+([\s\S]{1,200}?)\s+FROM\s+["`[]?(\w+)/gi; let x;
+  while ((x = sel.exec(body))) reads.push({ pos: x.index, table: x[2].toLowerCase(), cols: x[1].split(',').map(c => c.trim().split(/\s+/)[0].split('.').pop().toLowerCase()) });
+  const upd = /\bUPDATE\s+["`[]?(\w+)["`\]]?\s+SET\s+([^"'`;]{1,300})/gi;
+  while ((x = upd.exec(body))) {
+    const table = x[1].toLowerCase(), pos = x.index;
+    for (const a of x[2].split(/\bWHERE\b/i)[0].split(',')) {
+      const s = /^\s*(\w+)\s*=\s*(\?|%s|%\(\w+\)s|:\w+|\$\d+|@\w+)\s*$/.exec(a);
+      if (!s) continue;
+      const col = s[1].toLowerCase();
+      const r = reads.filter(rd => rd.pos < pos && rd.table === table && (rd.cols.includes(col) || rd.cols.includes('*'))).pop();
+      if (!r) continue;
+      const stmt = logic.locate(tree, pos).filter(nd => nd.t === 'stmt' || nd.t === 'return').pop();
+      const callText = stmt ? body.slice(stmt.start, stmt.end) : body.slice(pos, pos + 300);
+      const fromRead = new RegExp(`${esc(s[1])}\\W{0,4}\\s*[-+]|[-+]\\s*\\w*\\W{0,3}${esc(s[1])}`, 'i').test(callText.slice(callText.indexOf(x[0].slice(0, 20)) + x[0].length));
+      let checked = null;
+      logic.walk(tree, nd => { if (!checked && nd.t === 'if' && nd.start > r.pos && nd.start < pos && new RegExp(`\\b${esc(s[1])}\\b`, 'i').test(nd.cond)) checked = nd; });
+      if (!fromRead && !checked && !QUANTITY.test(col)) continue;
+      const between = body.slice(r.pos, pos);
+      const txAfterRead = /\bwith\s+[\w.]*(?:transaction|atomic|begin)\w*\s*\(|\bBEGIN\b|\.begin\s*\(|\$transaction|TransactionScope|BeginTransaction|startTransaction|transaction\.atomic|\.transaction\s*\(/i.test(between);
+      const where = txAfterRead ? ' The read happens before the transaction starts, so the transaction does not protect it.' : tx ? ' A transaction alone does not lock the row that was read.' : '';
+      const sev = fromRead || checked ? 'warn' : 'info';
+      add('lost-update', sev, checked ? 'Check-then-write race on a balance' : 'Lost update: value written back from an earlier read',
+        `${table}.${s[1]} is read (line ${lineAt(m, r.pos)})${checked ? `, checked with “${short(checked.cond, 50)}”` : ''}, and then overwritten with a value computed from that read. Two requests at the same time both read the same old value and both pass the check: the second write wipes out the first (money or stock is created or lost).${where} Do it in one statement: UPDATE ${table} SET ${s[1]} = ${s[1]} - ? WHERE … AND ${s[1]} >= ?, then check the affected row count (or SELECT … FOR UPDATE).`,
+        pos);
+    }
+  }
+}
+
+// callers of each method, for messages such as "used by bookings.create() at line 47"
+function makeCallers(units) {
+  const map = new Map();
+  for (const u of units) for (const m of u.methods || []) for (const ev of m.events || []) {
+    let t = null, name = null;
+    if (ev.kind === 'call' && ev.target) { t = ev.target; name = String(ev.targetMethod || ev.method || '').split('.').pop(); }
+    else if (ev.kind === 'self') { t = u; name = ev.method; }
+    if (!t || !name) continue;
+    const k = `${t.file}#${t.name}#${name}`;
+    if (!map.has(k)) map.set(k, []);
+    const ln = ev.pos >= 0 ? lineAt(m, ev.pos) : m.line;
+    const body = m.body || '';
+    const text = ev.pos >= 0 ? body.slice(body.lastIndexOf('\n', ev.pos) + 1, (body.indexOf('\n', ev.pos) + 1 || body.length + 1) - 1) : '';
+    map.get(k).push({ unit: u.name, method: m.name, file: u.file, line: ln, text });
+  }
+  return (u, m) => map.get(`${u.file}#${u.name}#${m.name}`) || [];
 }
 // true when the event sits in an if-branch that returns/throws before reaching pos
 function exitsBefore(e, pos) {
@@ -323,4 +511,4 @@ function serialize(tree, placed, m, line) {
 
 function short(s, n) { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
-module.exports = { analyzeMethod, makeEffectsOf, isTransactional };
+module.exports = { analyzeMethod, makeEffectsOf, makeCallers, isTransactional };

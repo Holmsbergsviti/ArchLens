@@ -397,7 +397,7 @@ function runChecks(svc, units, ctx) {
     if (!memo.has(key)) memo.set(key, RESILIENT.test(u.fileText || u.text || ''));
     return memo.get(key);
   };
-  const cctx = { fx, resilient, stats: { conditions: 0 } };
+  const cctx = { fx, resilient, callers: checks.makeCallers(units), stats: { conditions: 0 } };
   let methods = 0;
   const t0 = Date.now();
   for (const u of units) {

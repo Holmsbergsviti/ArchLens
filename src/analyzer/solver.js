@@ -67,8 +67,16 @@ function parseCondition(text) {
       next();
       let rel = t.v === '===' ? '==' : t.v === '!==' ? '!=' : t.v;
       if (rel === 'is') { if (isOp('!')) { next(); rel = '!='; } else rel = '=='; }
-      const r = sumE();
-      return compare(l, rel, r, start);
+      let r = sumE();
+      let f = compare(l, rel, r, start);
+      // chained comparisons (Python): a <= b <= c  means  a <= b and b <= c
+      while (peek() && peek().k === 'op' && ['<', '<=', '>', '>=', '==', '!='].includes(peek().v)) {
+        const rel2 = next().v, mid = i;
+        const r2 = sumE();
+        f = { op: 'and', a: f, b: compare(r, rel2, r2, mid) };
+        r = r2;
+      }
+      return f;
     }
     if (l.kind === 'group') return l.f;
     if (l.kind === 'lin' && Object.keys(l.terms).length === 1 && l.c === 0) {

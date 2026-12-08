@@ -129,12 +129,18 @@ On that tree it looks for likely bugs:
 | Unreachable code | warning | Statements after a `return` / `throw` on every path. |
 | Duplicate case | warning | The same label twice in a `switch`. |
 | `@Transactional` ignored on self-call | warning | Spring proxies do not apply to `this.method()` calls. |
+| Money truncated instead of rounded | warning | `int(amount * 100)`, `Math.floor(x * 100)`, `(long)(x * 100)`: 19.99 becomes 1998 cents. |
+| Day count leaves out the last day | warning / note | `(end - start).days`, `ChronoUnit.DAYS.between`, `differenceInDays` used as a count of billable days, with no `+ 1`: a same-day range counts 0. Names with "night" are left alone. |
+| Check-then-write race on a balance | warning | A row is read with `SELECT`, checked, and the read value is written back with `UPDATE … SET col = ?`. Concurrent requests both pass the check (CWE-362). Skipped with `FOR UPDATE` / `select_for_update`. |
 
 A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it. It reports:
 
 - **Condition can never be true** (error): for example `elif nights > 14` after `if nights > 7`.
 - **Else branch can never run** and **check is always true**.
 - **Value can go negative**: a stock, balance, quantity or similar field reduced by an amount without a guard that keeps it at or above zero.
+- **Input has no lower bound**: a quantity or amount read from the request is checked from above (`qty > stock`) or used in a price, but a negative value still passes every check (CWE-840). Module constants (`MAX_TOPUP = 50000`) and Python chained comparisons (`MIN <= x <= MAX`) are understood.
+
+Seed, demo, fixture and migration code is not checked for loops or negative values.
 
 Anything the solver does not understand becomes an unknown fact, so it only says “never” when that follows from what it parsed. The rules are static heuristics, though: they can flag code that is fine in context, and they do not prove the whole program correct.
 

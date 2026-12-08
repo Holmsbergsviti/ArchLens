@@ -275,6 +275,41 @@ test('logic checks find the demo bugs in the fixtures', () => {
   assert.ok(m.findings.every(f => f.id && f.node && f.line > 0));
 });
 
+test('business-logic rules: rounding, day counts, races, lower bounds, seed code', () => {
+  const s = require('../src/analyzer/solver');
+  assert.equal(s.satisfiable([s.parseCondition('5 <= x <= 10').f, s.parseCondition('x < 0').f]), false, 'chained comparison');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-logic-'));
+  fs.writeFileSync(path.join(dir, 'requirements.txt'), 'flask\n');
+  const app = `from flask import Blueprint, request, g\nfrom .db import get_db, transaction\nbp = Blueprint("shop", __name__)\nMIN_TOPUP = 500\nMAX_TOPUP = 50000\n\n`;
+  fs.writeFileSync(path.join(dir, 'bad.py'), app + [
+    'def to_cents(value):', '    amount = float(value)', '    return int(amount * 100)', '',
+    'def billable_days(start, end):', '    return (end - start).days', '',
+    '@bp.route("/book", methods=("POST",))', 'def book():', '    qty = int(request.form.get("qty", "1"))', '    if qty > 10:', '        return "too many"', '    return str(qty * billable_days(None, None))', '',
+    '@bp.route("/send", methods=("POST",))', 'def send():', '    db = get_db()', '    amount = to_cents(request.form.get("amount"))', '    if amount is None or amount <= 0:', '        return "no"',
+    '    row = db.execute("SELECT balance FROM accounts WHERE id = ?", (g.uid,)).fetchone()', '    if row["balance"] < amount:', '        return "low"',
+    '    with transaction(db):', '        db.execute("UPDATE accounts SET balance = ? WHERE id = ?", (row["balance"] - amount, g.uid))', '    return "ok"', ''].join('\n'));
+  fs.writeFileSync(path.join(dir, 'good.py'), app + [
+    'def to_cents_ok(value):', '    amount = float(value)', '    return int(round(amount * 100))', '',
+    'def nights(start, end):', '    return (end - start).days', '',
+    'def rental_days_ok(start, end):', '    return (end - start).days + 1', '',
+    '@bp.route("/book2", methods=("POST",))', 'def book2():', '    qty = int(request.form.get("qty", "1"))', '    if qty < 1 or qty > 10:', '        return "bad"', '    return str(qty * 3)', '',
+    '@bp.route("/topup", methods=("POST",))', 'def topup():', '    amount = to_cents_ok(request.form.get("amount"))', '    if amount is None or not MIN_TOPUP <= amount <= MAX_TOPUP:', '        return "bad"', '    return str(amount * 2)', '',
+    '@bp.route("/send2", methods=("POST",))', 'def send2():', '    db = get_db()', '    amount = to_cents_ok(request.form.get("amount"))', '    if amount is None or amount <= 0:', '        return "no"',
+    '    with transaction(db):', '        cur = db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND balance >= ?", (amount, g.uid, amount))', '    return "ok"', ''].join('\n'));
+  fs.writeFileSync(path.join(dir, 'db.py'), [
+    'import sqlite3', 'from contextlib import contextmanager', 'def get_db():', '    return sqlite3.connect("x.db")', '',
+    '@contextmanager', 'def transaction(db):', '    db.execute("BEGIN IMMEDIATE")', '    yield', '    db.execute("COMMIT")', '',
+    'def seed_demo(db):', '    for name in ["a", "b"]:', '        db.execute("INSERT INTO accounts (name) VALUES (?)", (name,))', '    balance = 100', '    balance -= 5000', ''].join('\n'));
+  const m = analyzer.analyze(dir);
+  const got = rule => m.findings.filter(f => f.rule === rule).map(f => `${f.file}:${f.method}`);
+  assert.deepEqual(got('money-truncation'), ['bad.py:to_cents']);
+  assert.deepEqual(got('day-off-by-one'), ['bad.py:billable_days']);
+  assert.match(m.findings.find(f => f.rule === 'day-off-by-one').message, /Used by .*book\(\)/);
+  assert.deepEqual(got('lost-update'), ['bad.py:send']);
+  assert.deepEqual(got('missing-lower-bound'), ['bad.py:book']);
+  assert.ok(!m.findings.some(f => f.file === 'db.py'), 'seed code is not flagged');
+});
+
 test('cli --check exits 1 on errors', () => {
   const { execFileSync } = require('child_process');
   const bin = path.join(__dirname, '..', 'bin', 'archlens.js');
