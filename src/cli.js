@@ -13,6 +13,7 @@ Usage:
   archlens ./my-service             analyse one service and open the map
   archlens ./svc-a ./svc-b          analyse several services as one system
   archlens --system ./platform      analyse every project below a parent folder as a system
+  archlens github:owner/repo[@ref]  scan a GitHub repository (also https://github.com/owner/repo)
   archlens ./svc -o model.json      write the JSON model and exit
   archlens ./svc --html map.html    write a self-contained offline viewer and exit
   archlens ./svc --check            print the logic-check findings; exit code 1 if any error
@@ -26,6 +27,9 @@ Options:
   -p, --port <n>      server port (default 4173, next free port if busy)
   --no-open           do not open a browser
   -v, --version       print the version
+
+GitHub: private repositories use the account you signed in with in the viewer
+(GitHub tab of “Open folder”), else GITHUB_TOKEN / GH_TOKEN, else the GitHub CLI login.
   -h, --help          show this help
 `;
 
@@ -75,6 +79,34 @@ function printFindings(model, level) {
   if (n('error')) process.exitCode = 1;
 }
 
+// Without a saved sign-in or GITHUB_TOKEN, borrow the GitHub CLI login for this run (not saved).
+async function withGithubToken() {
+  const github = require('./github');
+  if (github.token()) return;
+  try {
+    const { spawnSync } = require('child_process');
+    const gh = github.findGh();
+    if (!gh) return;
+    const t = (spawnSync(gh, ['auth', 'token'], { encoding: 'utf8', timeout: 8000 }).stdout || '').trim();
+    if (t) process.env.GH_TOKEN = t;
+  } catch (e) { /* public repositories still work */ }
+}
+async function scanGithub(r, analyzer) {
+  const github = require('./github');
+  const tty = process.stderr.isTTY;
+  let last = '';
+  const snap = await github.snapshot(r.repo, r.ref, {
+    onProgress: p => {
+      const line = `${p.message}${p.detail ? ' · ' + p.detail : ''}`;
+      if (tty && line !== last) { process.stderr.write(`\r${line.slice(0, 100).padEnd(100)}`); last = line; }
+    }
+  });
+  if (tty) process.stderr.write('\r' + ' '.repeat(100) + '\r');
+  const { isProjectDir } = require('./analyzer/walk');
+  const model = isProjectDir(snap.dir) ? analyzer.analyze(snap.dir) : analyzer.analyzeParent(snap.dir, { name: snap.repo.split('/')[1] });
+  return github.annotate(model, snap);
+}
+
 function openBrowser(url) {
   const cmd = process.platform === 'win32' ? 'cmd' : process.platform === 'darwin' ? 'open' : 'xdg-open';
   const args = process.platform === 'win32' ? ['/c', 'start', '""', url] : [url];
@@ -86,15 +118,25 @@ async function main(argv) {
   try { o = parseArgs(argv); } catch (e) { console.error(e.message + '\n'); console.error(HELP); process.exitCode = 2; return; }
   if (o.help) { console.log(HELP); return; }
   if (o.version) { console.log(require('../package.json').version); return; }
+  const GH_ARG = /^(github:|gh:|https?:\/\/(www\.)?github\.com\/|git@github\.com:)/i;
+  const ghArgs = o.dirs.filter(d => GH_ARG.test(d));
+  if (ghArgs.length) {
+    const github = require('./github');
+    const r = ghArgs.length === 1 && o.dirs.length === 1 && !o.system ? github.parseRepoRef(ghArgs[0]) : null;
+    if (!r) { console.error('Give one GitHub repository on its own, e.g. archlens github:owner/repo'); process.exitCode = 2; return; }
+    o.github = r; o.dirs = [];
+  }
   for (const d of o.dirs.concat(o.system ? [o.system] : [])) {
     if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) { console.error(`Not a folder: ${d}`); process.exitCode = 2; return; }
   }
 
+  if (o.github && (o.out || o.html || o.check)) await withGithubToken();
   if (o.out || o.html || o.check) {
     const analyzer = require('./analyzer');
     let model;
     try {
-    if (o.system) model = analyzer.analyzeParent(o.system, { name: o.name });
+    if (o.github) model = await scanGithub(o.github, analyzer);
+    else if (o.system) model = analyzer.analyzeParent(o.system, { name: o.name });
     else if (o.dirs.length > 1) model = analyzer.analyzeSystem(o.dirs, { name: o.name });
     else if (o.dirs.length === 1) model = analyzer.analyze(o.dirs[0]);
     else { console.error('Give a folder to analyse.'); process.exitCode = 2; return; }
@@ -110,7 +152,8 @@ async function main(argv) {
   const { listen, DEFAULT_PORT } = require('./server');
   const { url } = await listen(o.port || parseInt(process.env.ARCHLENS_PORT || '', 10) || DEFAULT_PORT);
   const q = new URLSearchParams();
-  if (o.system) { q.set('system', '1'); q.append('path', path.resolve(o.system)); }
+  if (o.github) { q.set('github', o.github.repo); if (o.github.ref) q.set('ref', o.github.ref); }
+  else if (o.system) { q.set('system', '1'); q.append('path', path.resolve(o.system)); }
   else if (o.dirs.length > 1) { q.set('system', '1'); for (const d of o.dirs) q.append('path', path.resolve(d)); }
   else if (o.dirs.length === 1) q.set('path', path.resolve(o.dirs[0]));
   if (o.name) q.set('name', o.name);

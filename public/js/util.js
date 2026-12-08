@@ -184,8 +184,21 @@ window.AL = window.AL || {};
     const s = m.services.find(x => x.id === svcId) || m.services[0];
     return s ? s.root : (m.meta.root || '');
   };
+  // a service scanned from GitHub: its files open on github.com at the scanned commit
+  AL.serviceGithub = function (svcId) {
+    const m = AL.state && AL.state.model; if (!m) return null;
+    const s = m.services.find(x => x.id === svcId) || m.services[0];
+    return s && s.github ? s.github : null;
+  };
+  AL.githubUrl = function (svcId, file, line) {
+    const g = AL.serviceGithub(svcId); if (!g || !file) return null;
+    const p = [g.base, file].filter(Boolean).join('/').split('/').map(encodeURIComponent).join('/');
+    return `https://github.com/${g.repo}/blob/${g.sha}/${p}${line ? '#L' + line : ''}`;
+  };
   AL.openSource = async function (svcId, file, line) {
     if (!file) return;
+    const gh = AL.githubUrl(svcId, file, line);
+    if (gh) { window.open(gh, '_blank', 'noopener'); return; }
     if (AL.offline) { AL.toast(`${file}:${line || 1} (open in IDE needs the ArchLens server)`); return; }
     try {
       const r = await AL.api(`/api/open?${new URLSearchParams({ root: AL.serviceRoot(svcId), file, line: line || 1 })}`);

@@ -38,6 +38,7 @@ archlens [dir...] [options]
   archlens ./my-service             analyse one service and open the map
   archlens ./svc-a ./svc-b          analyse several services as one system
   archlens --system ./platform      analyse every project below a parent folder as a system
+  archlens github:owner/repo[@ref]  scan a GitHub repository (also https://github.com/owner/repo)
   archlens ./svc -o model.json      write the JSON model and exit
   archlens ./svc --html map.html    write a self-contained offline viewer and exit
   archlens ./svc --check            print the logic-check findings; exit code 1 if any error
@@ -92,6 +93,24 @@ Open several services at once, or a parent folder, to see them as one system:
 - Topics that have producers but no consumer are reported as warnings.
 
 ![System landscape](docs/screenshots/30-system-landscape.png)
+
+## GitHub repositories
+
+**Open folder › GitHub** lets you sign in and scan repositories straight from GitHub, private ones included, without cloning them:
+
+1. Sign in in one of three ways:
+   - **Sign in with GitHub** (device flow): ArchLens shows a short code, you approve it on github.com. It needs the Client ID of a GitHub OAuth App, which you create once: [New OAuth App](https://github.com/settings/applications/new), any homepage and callback URL (for example `http://127.0.0.1:4173`), tick **Enable Device Flow**, and paste the Client ID into ArchLens. No client secret is needed. You can also set it with `ARCHLENS_GITHUB_CLIENT_ID`.
+   - **Use your GitHub CLI login** if `gh` is installed and signed in (`gh auth login`).
+   - **Paste a personal access token**: a classic token with the `repo` scope (add `read:org` for organisation repositories), or a fine-grained token with read-only *Contents* and *Metadata*.
+2. Pick a repository (filter by name, description or language), choose a branch, and press **Scan repository**.
+
+ArchLens downloads a snapshot of that commit through the GitHub API (no git needed) into `~/.archlens/repos/<owner>/<sha>/<repo>`, skipping `node_modules`, `.git`, build output and files over 4 MB, and reuses it until the branch moves. A repository with several projects opens as a system. Line numbers then open the file on github.com at the scanned commit. Scanned repositories appear under **Recent**.
+
+Public repositories can be scanned by name (`owner/repo` or a github.com URL) without signing in. From the command line: `archlens github:owner/repo`, `archlens https://github.com/owner/repo/tree/dev --check`. The CLI uses the viewer's sign-in, else `GITHUB_TOKEN` / `GH_TOKEN`, else the GitHub CLI login.
+
+The token is stored only in `~/.archlens/github.json` (readable by your user only), is never sent to the browser, and **Sign out** deletes it. The server only answers requests addressed to `127.0.0.1` / `localhost` from its own pages.
+
+![Picking a repository](docs/screenshots/52-github-repos.png)
 
 ## Logic checks
 
@@ -189,7 +208,7 @@ The fixtures contain one example of each rule.
 
 ## HTTP API
 
-The server listens on `127.0.0.1` only and rejects cross-origin requests.
+The server listens on `127.0.0.1` only, rejects cross-origin requests and requests for other host names (DNS rebinding).
 
 | Route | Purpose |
 |---|---|
@@ -202,11 +221,16 @@ The server listens on `127.0.0.1` only and rejects cross-origin requests.
 | `GET /api/discover?path=` | projects below a folder |
 | `GET /api/open?root=&file=&line=` | open a file in the IDE |
 | `GET /api/recent`, `DELETE /api/recent?key=` | recent projects and systems |
-| `GET/POST /api/settings` | `{ home }`, the picker's Home folder (★) |
+| `GET/POST /api/settings` | `{ home, githubClientId }`: the picker's Home folder (★), the OAuth App for GitHub sign-in |
 | `GET/POST /api/systems`, `DELETE /api/systems?name=` | saved systems |
 | `POST /api/export/html` | offline viewer for a posted model |
+| `GET /api/github/status` | GitHub sign-in state (never the token) |
+| `POST /api/github/device/start`, `POST /api/github/device/poll?id=` | device-flow sign-in |
+| `POST /api/github/gh-cli`, `POST /api/github/token`, `POST /api/github/logout` | sign in with the GitHub CLI login or a token, sign out |
+| `GET /api/github/repos[?force=1]`, `GET /api/github/branches?repo=`, `GET /api/github/resolve?q=` | your repositories, branches, a repository by name or URL |
+| `GET /api/github/analyze?repo=[&ref=][&force=1][&job=id]` | download a snapshot of the repository and return its model |
 
-State is kept in `~/.archlens/` (`settings.json`, `recent.json`, `systems.json`). Set `ARCHLENS_HOME` to use another folder and `ARCHLENS_PORT` to change the default port.
+State is kept in `~/.archlens/` (`settings.json`, `recent.json`, `systems.json`, `github.json`, and repository snapshots in `repos/`). Set `ARCHLENS_HOME` to use another folder and `ARCHLENS_PORT` to change the default port.
 
 ## Development
 

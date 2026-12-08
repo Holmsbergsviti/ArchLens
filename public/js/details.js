@@ -182,6 +182,7 @@
     const out = head(m.meta.mode === 'system' ? 'System' : 'Service', m.meta.name, null, () => AL.camera.fit(true));
     const comps = m.nodes.filter(n => n.category === 'component');
     out.push(el('p', { class: 'd-desc', text: `${AL.plural(m.services.length, 'service')} with ${AL.plural(comps.length, 'component')}, ${AL.plural(m.nodes.filter(n => n.category === 'external').length, 'external dependency', 'external dependencies')} and ${AL.plural(m.flows.length, 'flow')}.` }));
+    if (m.meta.github) out.push(ghLine(m.meta.github));
     const ul = el('ul', { class: 'd-list' });
     for (const s of m.services) ul.appendChild(el('li', {}, [el('span', {}, [el('span', { class: 'clk', text: s.name, onclick: () => AL.app.select({ type: 'service', id: s.id }, { center: true }) }), el('span', { class: 'msub', text: (s.stack || []).join(' · ') })])]));
     out.push(sec('Services', ul));
@@ -195,6 +196,9 @@
     return out;
   }
 
+  function ghLine(g) {
+    return el('p', { class: 'd-desc' }, ['Scanned from ', el('a', { class: 'src-link', href: `https://github.com/${g.repo}/tree/${g.sha}`, target: '_blank', rel: 'noopener', text: `github.com/${g.repo}` }), ` · ${g.ref} @ ${g.sha.slice(0, 7)}${g.private ? ' · private' : ''}`]);
+  }
   function checksText(services) {
     const t = services.reduce((a, s) => ({ methods: a.methods + ((s.checks || {}).methods || 0), conditions: a.conditions + ((s.checks || {}).conditions || 0) }), { methods: 0, conditions: 0 });
     return t.methods ? `${AL.plural(t.methods, 'method')} checked; ${AL.plural(t.conditions, 'condition')} checked by the built-in condition solver.` : '';
@@ -202,7 +206,8 @@
   function serviceView(s) {
     const m = AL.state.model;
     const out = head('Service', s.name, s.description, () => AL.app.focusService(s.id));
-    out.push(kv([['Stack', (s.stack || []).join(', ')], ['Folder', s.root], ['Components', s.counts && s.counts.components], ['Entry points', s.counts && s.counts.entries]]));
+    const g = s.github, gm = AL.state.model.meta.github;
+    out.push(kv([['Stack', (s.stack || []).join(', ')], g ? ['GitHub', el('a', { class: 'src-link', href: `https://github.com/${g.repo}/tree/${g.sha}/${g.base || ''}`, target: '_blank', rel: 'noopener', text: `${g.repo}${g.base ? '/' + g.base : ''} @ ${(gm && gm.ref) || g.sha.slice(0, 7)}` })] : ['Folder', s.root], ['Components', s.counts && s.counts.components], ['Entry points', s.counts && s.counts.entries]]));
     if (AL.state.model.meta.mode === 'system') out.push(el('div', { class: 'd-actions' }, [el('button', { text: AL.state.level === 1 && AL.state.expanded === s.id ? 'Collapse' : 'Expand on the map', onclick: () => AL.app.toggleExpand(s.id) })]));
     out.push(findingsSummary((m.findings || []).filter(f => f.service === s.id), checksText([s])));
     if ((s.config || []).length) out.push(sec('Configuration', el('ul', { class: 'd-list' }, s.config.map(f => el('li', {}, [src(s.id, f)])))));

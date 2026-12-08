@@ -8,9 +8,17 @@
     if (AL.offline) { AL.toast('Opening folders needs the ArchLens server (this is an offline export)'); return; }
     AL.$('#picker').classList.remove('hidden');
     try { PK.settings = await AL.api('/api/settings'); } catch (e) { PK.settings = null; }
+    PK.setTab(AL.store.get('pickerTab', 'folders'));
     const start = AL.store.get('pickerPath', null) || (PK.settings && PK.settings.effectiveHome) || '';
     await PK.go(start);
     PK.loadSide();
+  };
+  PK.setTab = function (t) {
+    AL.store.set('pickerTab', t);
+    AL.$$('.pk-tab').forEach(b => b.classList.toggle('active', b.dataset.pktab === t));
+    AL.$('#pk-folders').classList.toggle('hidden', t !== 'folders');
+    AL.$('#pk-github').classList.toggle('hidden', t !== 'github');
+    if (t === 'github') AL.github.show();
   };
   PK.close = function () { AL.$('#picker').classList.add('hidden'); };
   PK.isOpen = () => !AL.$('#picker').classList.contains('hidden');
@@ -104,13 +112,13 @@
       rec.innerHTML = '';
       if (!items.length) rec.appendChild(el('div', { class: 'empty-note', text: 'Nothing yet.' }));
       for (const r of items) {
-        const sub = r.kind === 'system' ? `${r.paths.length} services` : r.path;
+        const sub = r.kind === 'system' ? `${r.paths.length} services` : r.kind === 'github' ? `GitHub${r.private ? ' · private' : ''}${r.ref ? ' · ' + r.ref : ''}` : r.path;
         const row = el('div', { class: 'r', title: (r.paths || [r.path]).join('\n') }, [
-          el('span', { text: r.kind === 'system' ? '🧩' : '📁' }),
+          el('span', { text: r.kind === 'system' ? '🧩' : r.kind === 'github' ? '🐙' : '📁' }),
           el('span', { class: 't' }, [el('b', { text: r.name }), el('small', { text: sub })]),
           el('button', { class: 'x', title: 'Remove from recent', text: '×', onclick: async ev => { ev.stopPropagation(); await AL.api(`/api/recent?key=${encodeURIComponent(r.key)}`, { method: 'DELETE' }); PK.loadSide(); } })
         ]);
-        row.addEventListener('click', () => { PK.close(); r.kind === 'system' ? AL.app.loadSystem(r.paths, r.name) : AL.app.loadProject(r.path); });
+        row.addEventListener('click', () => { PK.close(); if (r.kind === 'github') AL.app.loadGithub(r.repo, r.ref); else r.kind === 'system' ? AL.app.loadSystem(r.paths, r.name) : AL.app.loadProject(r.path); });
         rec.appendChild(row);
       }
     } catch (e) { rec.innerHTML = `<div class="pk-err">${AL.esc(e.message)}</div>`; }
@@ -175,6 +183,7 @@
   }
 
   PK.init = function () {
+    AL.$$('.pk-tab').forEach(b => b.addEventListener('click', () => PK.setTab(b.dataset.pktab)));
     AL.$('#pk-up').addEventListener('click', () => { if (PK.data && PK.data.parent != null) PK.go(PK.data.parent); });
     AL.$('#pk-home').addEventListener('click', toggleHome);
     AL.$('#pk-native').addEventListener('click', native);

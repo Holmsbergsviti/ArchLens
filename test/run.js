@@ -285,3 +285,98 @@ test('cli --check exits 1 on errors', () => {
   const ok = execFileSync(process.execPath, [bin, path.join(FIX, 'ktor'), '--check', 'error'], { encoding: 'utf8' });
   assert.match(ok, /0 error\(s\)/);
 });
+
+// ---------------------------------------------------------------- GitHub
+function tarGz(files) {
+  const zlib = require('zlib');
+  const blocks = [];
+  for (const [name, text] of Object.entries(files)) {
+    const data = Buffer.from(text);
+    const h = Buffer.alloc(512);
+    h.write(name, 0, 100); h.write('0000644\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
+    h.write(data.length.toString(8).padStart(11, '0') + '\0', 124); h.write('00000000000\0', 136);
+    h.write('        ', 148); h.write('0', 156); h.write('ustar\0', 257); h.write('00', 263);
+    let sum = 0; for (const b of h) sum += b; h.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+    blocks.push(h, data, Buffer.alloc((512 - (data.length % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+test('github: repository references', () => {
+  const { parseRepoRef } = require('../src/github');
+  assert.deepEqual(parseRepoRef('https://github.com/acme/shop/tree/dev'), { repo: 'acme/shop', ref: 'dev' });
+  assert.deepEqual(parseRepoRef('github:acme/shop@v2'), { repo: 'acme/shop', ref: 'v2' });
+  assert.deepEqual(parseRepoRef('git@github.com:acme/shop.git'), { repo: 'acme/shop', ref: null });
+  assert.equal(parseRepoRef('not a repo'), null);
+});
+
+test('github: snapshot download, safe extraction and analysis', async () => {
+  const github = require('../src/github');
+  const src = fs.readFileSync(path.join(FIX, 'express', 'src', 'services', 'productService.js'), 'utf8');
+  const tgz = tarGz({
+    'acme-shop-1234567/package.json': fs.readFileSync(path.join(FIX, 'express', 'package.json'), 'utf8'),
+    'acme-shop-1234567/src/services/productService.js': src,
+    'acme-shop-1234567/../../escape.txt': 'no',
+    'acme-shop-1234567/node_modules/dep/index.js': 'skip'
+  });
+  const SHA = '1234567890abcdef1234567890abcdef12345678';
+  const realFetch = global.fetch;
+  const seen = [];
+  global.fetch = async (url, o) => {
+    const u = String(url); seen.push({ u, auth: o && o.headers && o.headers.Authorization });
+    const json = b => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (u.endsWith('/repos/acme/shop')) return json({ full_name: 'acme/shop', name: 'shop', owner: { login: 'acme' }, private: true, default_branch: 'main', size: 4, html_url: 'https://github.com/acme/shop' });
+    if (u.includes('/commits/main')) return new Response(SHA, { status: 200 });
+    if (u.includes(`/tarball/${SHA}`)) return new Response(tgz, { status: 200 });
+    return new Response('{"message":"Not Found"}', { status: 404 });
+  };
+  const env = { a: process.env.GITHUB_TOKEN, b: process.env.GH_TOKEN };
+  delete process.env.GITHUB_TOKEN; delete process.env.GH_TOKEN;
+  try {
+    const snap = await github.snapshot('acme/shop', null, {});
+    assert.equal(snap.sha, SHA);
+    assert.ok(fs.existsSync(path.join(snap.dir, 'src', 'services', 'productService.js')));
+    assert.ok(!fs.existsSync(path.join(snap.dir, 'node_modules')), 'vendored folders are skipped');
+    assert.ok(!fs.existsSync(path.join(process.env.ARCHLENS_HOME, 'escape.txt')) && !fs.existsSync(path.join(snap.dir, '..', '..', 'escape.txt')), 'no path traversal');
+    assert.equal(path.basename(snap.dir), 'shop', 'the folder is named after the repository');
+    const m = github.annotate(analyzer.analyze(snap.dir), snap);
+    assert.equal(m.meta.github.repo, 'acme/shop');
+    assert.equal(m.services[0].github.sha, SHA);
+    assert.ok(m.findings.some(f => f.rule === 'duplicate-case'), 'logic checks run on scanned repositories');
+    const n = seen.length;
+    await github.snapshot('acme/shop', 'main', {});
+    assert.ok(!seen.slice(n).some(x => x.u.includes('/tarball/')), 'the downloaded copy is reused');
+  } finally {
+    global.fetch = realFetch;
+    if (env.a) process.env.GITHUB_TOKEN = env.a; if (env.b) process.env.GH_TOKEN = env.b;
+  }
+});
+
+test('github: sign-in API keeps the token on the server', async () => {
+  const { listen } = require('../src/server');
+  const github = require('../src/github');
+  const { server, url } = await listen(4600);
+  const realFetch = global.fetch;
+  try {
+    const call = (p, opts) => realFetch(url + p.replace(/^\//, ''), opts).then(async r => ({ status: r.status, body: await r.json() }));
+    const st = await call('/api/github/status');
+    assert.equal(st.status, 200); assert.equal(st.body.signedIn, false);
+    assert.equal((await call('/api/github/logout')).status, 400, 'state changes need POST');
+    assert.equal((await call('/api/github/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"token":"x"}' })).status, 400);
+    // a valid-looking token, checked against a stubbed GitHub
+    global.fetch = async u => String(u).endsWith('/user') ? new Response(JSON.stringify({ login: 'octo', name: 'Octo', avatar_url: 'https://x/a.png' }), { status: 200, headers: { 'x-oauth-scopes': 'repo, read:org' } }) : realFetch(u);
+    const s = await github.signInWithToken('ghp_' + 'a'.repeat(36));
+    global.fetch = realFetch;
+    assert.equal(s.login, 'octo');
+    const st2 = await call('/api/github/status');
+    assert.equal(st2.body.signedIn, true);
+    assert.ok(!JSON.stringify(st2.body).includes('ghp_'), 'token never reaches the browser');
+    const file = path.join(process.env.ARCHLENS_HOME, 'github.json');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal((await call('/api/github/logout', { method: 'POST' })).body.signedIn, false);
+    assert.ok(!fs.existsSync(file));
+    const rebind = await new Promise(resolve => require('http').get({ host: '127.0.0.1', port: server.address().port, path: '/api/health', headers: { Host: 'evil.example:4600' } }, r => resolve(r.statusCode)));
+    assert.equal(rebind, 403, 'DNS rebinding guard');
+  } finally { global.fetch = realFetch; server.close(); }
+});

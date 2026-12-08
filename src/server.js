@@ -10,6 +10,7 @@ const state = require('./state');
 const { discover, isProjectDir } = require('./analyzer/walk');
 const { openFile } = require('./ide');
 const { buildOfflineHtml } = require('./export');
+const github = require('./github');
 const VERSION = require('../package.json').version;
 
 const PUBLIC = path.join(__dirname, '..', 'public');
@@ -153,6 +154,7 @@ async function handleApi(req, res, url) {
       state.addRecent({ kind: 'system', key: `system:${paths.join('|')}`, name: sysName, paths });
       return send(res, 200, model);
     }
+    if (route.startsWith('/api/github/')) return await handleGithub(req, res, route, q, job);
     if (route === '/api/open') {
       const root = q.get('root'); const file = q.get('file'); const line = q.get('line');
       if (!file) throw new Error('file is required');
@@ -160,7 +162,7 @@ async function handleApi(req, res, url) {
     }
     if (route === '/api/recent') {
       if (req.method === 'DELETE') return send(res, 200, state.removeRecent(q.get('key') || ''));
-      return send(res, 200, state.recent().filter(r => (r.paths || [r.path]).every(p => p && fs.existsSync(p))));
+      return send(res, 200, state.recent().filter(r => r.kind === 'github' || (r.paths || [r.path]).every(p => p && fs.existsSync(p))));
     }
     if (route === '/api/settings') {
       if (req.method === 'POST') {
@@ -168,6 +170,7 @@ async function handleApi(req, res, url) {
         const patch = {};
         if ('home' in body) { if (body.home && !fs.existsSync(body.home)) throw new Error('Home folder does not exist'); patch.home = body.home || null; }
         if ('theme' in body) patch.theme = body.theme;
+        if ('githubClientId' in body) { const v = String(body.githubClientId || '').trim(); if (v && !/^[\w.-]{8,64}$/.test(v)) throw new Error('That does not look like an OAuth App Client ID'); patch.githubClientId = v || null; }
         const s = state.saveSettings(patch);
         return send(res, 200, { ...s, effectiveHome: homeFolder(), userHome: os.homedir() });
       }
@@ -187,6 +190,36 @@ async function handleApi(req, res, url) {
   } catch (e) {
     return send(res, 400, { error: e.message });
   }
+}
+
+// ---- GitHub: sign-in, repositories, scanning a repository snapshot
+async function handleGithub(req, res, route, q, job) {
+  const post = req.method === 'POST';
+  const needPost = () => { if (!post) throw new Error('Use POST'); };
+  if (route === '/api/github/status') return send(res, 200, github.status());
+  if (route === '/api/github/token') { needPost(); const b = await readBody(req); return send(res, 200, await github.signInWithToken(b.token, 'token')); }
+  if (route === '/api/github/gh-cli') { needPost(); return send(res, 200, await github.signInWithGhCli()); }
+  if (route === '/api/github/device/start') { needPost(); return send(res, 200, await github.deviceStart()); }
+  if (route === '/api/github/device/poll') { needPost(); return send(res, 200, await github.devicePoll(q.get('id') || '')); }
+  if (route === '/api/github/logout') { needPost(); return send(res, 200, github.logout()); }
+  if (route === '/api/github/repos') return send(res, 200, await github.repos(q.get('force') === '1'));
+  if (route === '/api/github/branches') return send(res, 200, await github.branches(q.get('repo')));
+  if (route === '/api/github/resolve') { const r = github.parseRepoRef(q.get('q')); if (!r) throw new Error('Give a repository as owner/name or a github.com URL'); return send(res, 200, { ...(await github.repoInfo(r.repo)), ref: r.ref }); }
+  if (route === '/api/github/analyze') {
+    const repo = q.get('repo'); const ref = q.get('ref') || null; const force = q.get('force') === '1';
+    const ctl = new AbortController();
+    const entry = { started: Date.now(), progress: { phase: 'resolve', message: `Contacting GitHub`, percent: 0 }, cancel: () => ctl.abort() };
+    if (job) jobs.set(job, entry);
+    let snap;
+    try { snap = await github.snapshot(repo, ref, { signal: ctl.signal, onProgress: p => { entry.progress = p; } }); } finally { entry.done = true; }
+    if (ctl.signal.aborted) throw new Error('Analysis cancelled');
+    const name = snap.repo.split('/')[1];
+    const kind = isProjectDir(snap.dir) ? 'single' : 'parent';
+    let model = await cached(`github:${snap.repo}@${snap.sha}`, force, () => runWorker(kind === 'single' ? { kind, path: snap.dir } : { kind, path: snap.dir, name }, job).then(m => github.annotate(m, snap)), job);
+    state.addRecent({ kind: 'github', key: `github:${snap.repo}`, name: snap.repo, repo: snap.repo, ref: q.get('ref') || null, path: `github.com/${snap.repo}`, private: snap.private });
+    return send(res, 200, model);
+  }
+  return send(res, 404, { error: 'Unknown API route' });
 }
 
 function serveStatic(req, res, url) {
@@ -209,6 +242,8 @@ function createServer() {
   return http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     // Only same-origin browser requests may use the API (protects against other sites calling localhost).
+    const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+    if (host && !['127.0.0.1', 'localhost', '[::1]'].includes(host)) return send(res, 403, { error: 'Unexpected Host header' });
     const origin = req.headers.origin;
     if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(res, 403, { error: 'Cross-origin requests are not allowed' });
     if (url.pathname.startsWith('/api/')) return handleApi(req, res, url);

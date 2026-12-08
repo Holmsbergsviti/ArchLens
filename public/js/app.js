@@ -90,7 +90,8 @@
   function setUrl(src) {
     if (AL.offline || !src) return;
     const q = new URLSearchParams();
-    if (src.kind === 'system') { q.set('system', '1'); src.paths.forEach(p => q.append('path', p)); if (src.name) q.set('name', src.name); }
+    if (src.kind === 'github') { q.set('github', src.repo); if (src.ref) q.set('ref', src.ref); }
+    else if (src.kind === 'system') { q.set('system', '1'); src.paths.forEach(p => q.append('path', p)); if (src.name) q.set('name', src.name); }
     else q.set('path', src.path);
     history.replaceState(null, '', '?' + q.toString());
   }
@@ -102,10 +103,15 @@
     const title = paths.length === 1 ? `Analysing ${paths[0].split(/[\\/]/).filter(Boolean).pop()}` : `Analysing ${AL.plural(paths.length, 'service')}`;
     return runAnalysis(title, `/api/system?${q}`, { kind: 'system', paths, name }, force);
   };
+  A.loadGithub = function (repo, ref, force) {
+    const q = new URLSearchParams({ repo }); if (ref) q.set('ref', ref); if (force) q.set('force', '1');
+    return runAnalysis(`Scanning ${repo}${ref ? ' @ ' + ref : ''}`, `/api/github/analyze?${q}`, { kind: 'github', repo, ref: ref || null }, force);
+  };
   A.reanalyse = function () {
     const s = AL.state.source;
     if (AL.offline || !s) { AL.toast(AL.offline ? 'Re-analysing needs the ArchLens server' : 'Open a folder first'); return; }
-    s.kind === 'system' ? A.loadSystem(s.paths, s.name, true) : A.loadProject(s.path, true);
+    if (s.kind === 'github') A.loadGithub(s.repo, s.ref, true);
+    else s.kind === 'system' ? A.loadSystem(s.paths, s.name, true) : A.loadProject(s.path, true);
   };
   function showEmpty(on) { AL.$('#empty').classList.toggle('hidden', !on); }
 
@@ -441,7 +447,9 @@
       <p>On that tree it looks for likely bugs: a message sent before the data is saved or before the transaction commits, a remote call inside a transaction, database writes or queries inside loops, HTTP calls without a timeout, empty or log-only catch blocks, unreachable code and duplicate cases. A small built-in condition solver (an SMT-style checker for linear and boolean conditions) proves branches that can never run, else-parts that are dead, checks that are always true, and quantities such as stock or balance that can go negative.</p>
       <p>Red and amber badges on the map count errors and warnings (<kbd>B</kbd> hides them). The <b>Findings</b> tab lists everything, notes included. These are hints from static analysis, not proofs about your whole program: the solver only answers “never” when it is sure, but rules can still flag code that is fine in context.</p>
       <h3>Open in IDE</h3>
-      <p>Line numbers open the file in a running IntelliJ IDEA (in the open project that contains it), otherwise in VS Code, otherwise in the default app.</p>`;
+      <p>Line numbers open the file in a running IntelliJ IDEA (in the open project that contains it), otherwise in VS Code, otherwise in the default app. For a repository scanned from GitHub they open the file on github.com at the scanned commit.</p>
+      <h3>GitHub</h3>
+      <p>In <b>Open folder › GitHub</b>, sign in with GitHub (a one-time code you approve on github.com), reuse your GitHub CLI login, or paste a personal access token. ArchLens then lists your repositories, private ones included; pick one and a branch and press <b>Scan repository</b>. It downloads a snapshot of that commit (no git needed) to ~/.archlens/repos and maps it like a local folder. Public repositories can be scanned by name without signing in. The token stays on this computer in ~/.archlens/github.json and is never sent to the page.</p>`;
     const mode = AL.store.get('helpMode', 'normal');
     setHelpMode(mode);
     AL.$$('[data-helpmode]').forEach(x => x.addEventListener('click', () => setHelpMode(x.dataset.helpmode)));
@@ -561,13 +569,14 @@
     AL.$('#load-cancel').addEventListener('click', () => { if (L.onCancel) L.onCancel(); });
     AL.$('#btn-open').addEventListener('click', () => AL.picker.open());
     AL.$('#btn-empty-open').addEventListener('click', () => AL.picker.open());
+    AL.$('#btn-empty-github').addEventListener('click', async () => { await AL.picker.open(); AL.picker.setTab('github'); });
     AL.$('#btn-fullscreen').addEventListener('click', () => A.toggleFullscreen());
     AL.$('#btn-help').addEventListener('click', () => A.toggleHelp());
     AL.$$('[data-close]').forEach(b => b.addEventListener('click', () => { const id = b.dataset.close; if (id === 'help') A.toggleHelp(false); else AL.$('#' + id).classList.add('hidden'); }));
     AL.$('#help').addEventListener('mousedown', ev => { if (ev.target.id === 'help') A.toggleHelp(false); });
     if (AL.offline) {
       document.body.classList.add('offline');
-      ['#btn-reanalyse', '#btn-open', '#btn-empty-open'].forEach(s => AL.$(s).classList.add('online-only'));
+      ['#btn-reanalyse', '#btn-open', '#btn-empty-open', '#btn-empty-github'].forEach(s => AL.$(s).classList.add('online-only'));
     }
   }
 
@@ -589,7 +598,8 @@
     if (AL.offline && window.ARCHLENS_MODEL) { await A.setModel(window.ARCHLENS_MODEL); return; }
     const q = new URLSearchParams(location.search);
     const paths = q.getAll('path').filter(Boolean);
-    if (paths.length && (q.get('system') === '1' || paths.length > 1)) await A.loadSystem(paths, q.get('name') || '');
+    if (q.get('github')) await A.loadGithub(q.get('github'), q.get('ref') || null);
+    else if (paths.length && (q.get('system') === '1' || paths.length > 1)) await A.loadSystem(paths, q.get('name') || '');
     else if (paths.length) await A.loadProject(paths[0]);
     else showEmpty(true);
   };

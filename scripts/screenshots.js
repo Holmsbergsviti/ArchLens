@@ -8,10 +8,46 @@ const path = require('path');
 
 process.env.ARCHLENS_HOME = process.env.ARCHLENS_HOME || fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-shots-'));
 process.env.ARCHLENS_NO_IDE = '1';
+// never use real GitHub credentials here: the GitHub screens run against a stub (see stubGithub)
+delete process.env.GITHUB_TOKEN; delete process.env.GH_TOKEN; delete process.env.ARCHLENS_GITHUB_CLIENT_ID;
 
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'out', 'screenshots');
 const FIX = path.join(ROOT, 'fixtures');
+
+// Fake GitHub API for the sign-in and repository screens: an account with a few repositories,
+// one of which is the multi-service fixture.
+function stubGithub() {
+  const { execFileSync } = require('child_process');
+  const tgz = execFileSync('tar', ['czf', '-', '-C', FIX, 'multi-service']);
+  const SHA = 'c0ffee0000000000000000000000000000c0ffee';
+  const real = global.fetch;
+  const json = (b, h) => new Response(JSON.stringify(b), { status: 200, headers: Object.assign({ 'content-type': 'application/json' }, h || {}) });
+  const repo = (name, extra) => Object.assign({ full_name: `octo-shop/${name}`, name, owner: { login: 'octo-shop' }, private: false, fork: false, archived: false, description: '', language: 'Java', default_branch: 'main', pushed_at: new Date(Date.now() - 3600e3 * 5).toISOString(), size: 840, html_url: `https://github.com/octo-shop/${name}` }, extra);
+  const repos = [
+    repo('shop-platform', { private: true, description: 'Orders, payments and notifications services', pushed_at: new Date(Date.now() - 600e3).toISOString() }),
+    repo('catalog-api', { language: 'TypeScript', description: 'Product catalogue (Express + Prisma)' }),
+    repo('booking-service', { private: true, language: 'Python', description: 'Room bookings on FastAPI and Celery' }),
+    repo('inventory', { private: true, language: 'C#', description: 'Stock levels and restocking (ASP.NET Core)' }),
+    repo('design-system', { language: 'TypeScript', description: 'Shared UI components', archived: true })
+  ];
+  global.fetch = async (url, o) => {
+    const u = String(url);
+    if (u.startsWith('https://github.com/login/device/code')) return json({ device_code: 'dev', user_code: 'WDJB-MJHT', verification_uri: 'https://github.com/login/device', interval: 1, expires_in: 900 });
+    if (u.startsWith('https://github.com/login/oauth/access_token')) return json({ access_token: 'gho_' + 'x'.repeat(36) });
+    if (!u.startsWith('https://api.github.com/')) return real(url, o);
+    const p = u.slice('https://api.github.com'.length);
+    if (p === '/user') return json({ login: 'octo-dev', name: 'Octo Dev', avatar_url: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 26"><circle cx="13" cy="13" r="13" fill="#6366f1"/><text x="13" y="18" font-size="13" text-anchor="middle" fill="white" font-family="sans-serif">O</text></svg>') }, { 'x-oauth-scopes': 'repo, read:org' });
+    if (p.startsWith('/user/repos')) return json(/page=1\b/.test(p) ? repos : []);
+    const m = /^\/repos\/octo-shop\/([\w.-]+)(\/.*)?$/.exec(p.split('?')[0]);
+    const r = m && repos.find(x => x.name === m[1]);
+    if (r && !m[2]) return json(r);
+    if (r && m[2] === '/branches') return json([{ name: 'main' }, { name: 'develop' }, { name: 'feature/outbox' }]);
+    if (r && m[2].startsWith('/commits/')) return new Response(SHA, { status: 200 });
+    if (r && m[2].startsWith('/tarball/')) return new Response(tgz, { status: 200 });
+    return new Response('{"message":"Not Found"}', { status: 404 });
+  };
+}
 
 async function main() {
   let chromium;
@@ -104,6 +140,23 @@ async function main() {
     for (const b of await page.$$('#details-body .lg-toggle')) await b.click();
     await page.evaluate(() => { const e = document.querySelector('#details-body .lg-row.sev-error'); if (e) e.scrollIntoView({ block: 'center' }); });
     await shot('43-solver-dead-branch');
+
+    // GitHub: sign in, pick a repository, scan it
+    stubGithub();
+    await page.context().route('https://github.com/**', r => r.abort());
+    await page.goto(url); await page.waitForTimeout(300);
+    await page.click('#btn-empty-github'); await page.waitForSelector('.gh-signin');
+    await shot('50-github-signin');
+    process.env.ARCHLENS_GITHUB_CLIENT_ID = 'Ov23liDemoClient';
+    await page.click('.pk-tab[data-pktab=folders]'); await page.click('.pk-tab[data-pktab=github]'); await page.waitForSelector('.gh-signin');
+    await page.click('.gh-opt button.primary');
+    await page.waitForSelector('.gh-code'); await shot('51-github-device-code');
+    await page.waitForSelector('.gh-row', { timeout: 10000 }); await page.waitForTimeout(300);
+    await page.click('.gh-row'); await page.waitForTimeout(400);
+    await shot('52-github-repos');
+    await page.click('#gh-scan'); await ready(); await page.waitForTimeout(400);
+    await shot('53-github-scanned');
+    delete process.env.ARCHLENS_GITHUB_CLIENT_ID;
   } finally {
     await browser.close();
     server.close();
