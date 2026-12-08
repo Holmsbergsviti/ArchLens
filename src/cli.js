@@ -1,5 +1,5 @@
 'use strict';
-// archlens [dir...] [--system parent] [--name n] [-o model.json] [--html out.html] [-p port] [--no-open]
+// archlens [dir...] [--system parent] [--name n] [-o model.json] [--html out.html] [--pdf report.pdf] [-p port] [--no-open]
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -16,6 +16,7 @@ Usage:
   archlens github:owner/repo[@ref]  scan a GitHub repository (also https://github.com/owner/repo)
   archlens ./svc -o model.json      write the JSON model and exit
   archlens ./svc --html map.html    write a self-contained offline viewer and exit
+  archlens ./svc --pdf report.pdf   write the findings report as a PDF and exit
   archlens ./svc --check            print the logic-check findings; exit code 1 if any error
 
 Options:
@@ -23,6 +24,7 @@ Options:
   --name <n>          system name
   -o, --out <file>    write the model as JSON
   --html <file>       write a self-contained offline HTML viewer
+  --pdf <file>        write the findings report (summary, explanations, code) as a PDF
   --check [level]     print findings (level: error, warn or info; default warn) and exit 1 on errors
   -p, --port <n>      server port (default 4173, next free port if busy)
   --no-open           do not open a browser
@@ -44,6 +46,8 @@ function parseArgs(argv) {
     else if (a.startsWith('--name=')) o.name = a.slice(7);
     else if (a === '-o' || a === '--out') o.out = next();
     else if (a === '--html') o.html = next();
+    else if (a === '--pdf') o.pdf = next();
+    else if (a.startsWith('--pdf=')) o.pdf = a.slice(6);
     else if (a.startsWith('--html=')) o.html = a.slice(7);
     else if (a === '-p' || a === '--port') o.port = parseInt(next(), 10);
     else if (a === '--check') o.check = /^(error|warn|info)$/.test(argv[i + 1] || '') ? argv[++i] : 'warn';
@@ -130,8 +134,8 @@ async function main(argv) {
     if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) { console.error(`Not a folder: ${d}`); process.exitCode = 2; return; }
   }
 
-  if (o.github && (o.out || o.html || o.check)) await withGithubToken();
-  if (o.out || o.html || o.check) {
+  if (o.github && (o.out || o.html || o.pdf || o.check)) await withGithubToken();
+  if (o.out || o.html || o.pdf || o.check) {
     const analyzer = require('./analyzer');
     let model;
     try {
@@ -143,6 +147,7 @@ async function main(argv) {
     } catch (e) { console.error(e.message); process.exitCode = 1; return; }
     const st = `${model.services.length} service(s), ${model.nodes.filter(n => n.category === 'component').length} components, ${model.flows.length} flows`;
     if (o.out) { fs.writeFileSync(o.out, JSON.stringify(model, null, 2)); console.log(`Model written to ${path.resolve(o.out)} (${st})`); }
+    if (o.pdf) { fs.writeFileSync(o.pdf, require('./report').buildFindingsPdf(model, { level: o.check || 'info' })); console.log(`Findings report written to ${path.resolve(o.pdf)} (${(model.findings || []).length} findings)`); }
     if (o.html) { fs.writeFileSync(o.html, require('./export').buildOfflineHtml(model)); console.log(`Offline viewer written to ${path.resolve(o.html)} (${st})`); }
     for (const w of model.warnings.filter(x => x.level === 'warn')) console.log(`warning: ${w.text}`);
     if (o.check) printFindings(model, o.check);

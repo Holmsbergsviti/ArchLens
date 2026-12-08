@@ -173,6 +173,7 @@
     return sec('Logic checks', el('div', { class: 'f-summary' }, [
       ...parts.map(([s, k]) => el('span', { class: `f-mini sev-${s}`, text: `${SEV_ICON[s]} ${k} ${SEV_NAME[s].toLowerCase()}${k === 1 ? '' : 's'}` })),
       el('button', { class: 'link', text: 'Show in the Findings tab', onclick: () => AL.sidebar.setTab('findings') }),
+      AL.offline ? null : el('button', { class: 'link', text: 'Download PDF report', onclick: () => AL.app.downloadReport() }),
       scopeText ? el('div', { class: 'msub', text: scopeText }) : null
     ]));
   }

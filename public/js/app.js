@@ -494,12 +494,27 @@
     } catch (e) { AL.toast(e.message, 'error'); }
     loading(false);
   }
+  // findings report: built by the server (summary, explanations, code excerpts)
+  A.downloadReport = async function () {
+    const m = AL.state.model;
+    if (!m) { AL.toast('Nothing to export yet'); return; }
+    if (AL.offline) { AL.toast('The PDF report needs the ArchLens server. Run archlens with --pdf report.pdf instead.', 'error', 5000); return; }
+    try {
+      loading(true, 'Building the PDF report…');
+      const r = await fetch('/api/report/pdf', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) });
+      if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).error || msg; } catch (e) { /* not JSON */ } throw new Error(msg); }
+      AL.download(`${AL.fileSafe(m.meta.name)}-findings.pdf`, await r.blob());
+      AL.toast(`PDF report downloaded (${(m.findings || []).length} findings)`, null, 2500);
+    } catch (e) { AL.toast(`Could not build the report: ${e.message}`, 'error'); }
+    loading(false);
+  };
   A.export = function (kind) {
     AL.$('#export-menu').classList.add('hidden');
     if (!AL.state.model) { AL.toast('Nothing to export yet'); return; }
     if (kind === 'json') AL.download(`${AL.fileSafe(AL.state.model.meta.name)}.archlens.json`, JSON.stringify(AL.state.model, null, 2), 'application/json');
     else if (kind === 'svg') exportSvg();
     else if (kind === 'html') exportHtml();
+    else if (kind === 'pdf') A.downloadReport();
   };
 
   // ---------- hotkeys ----------

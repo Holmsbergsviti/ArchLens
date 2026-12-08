@@ -310,6 +310,38 @@ test('business-logic rules: rounding, day counts, races, lower bounds, seed code
   assert.ok(!m.findings.some(f => f.file === 'db.py'), 'seed code is not flagged');
 });
 
+test('findings report is a valid PDF with explanations and code', async () => {
+  const { buildFindingsPdf } = require('../src/report');
+  const m = analyzer.analyzeParent(FIX, {});
+  assert.ok(m.findings.every(f => f.snippet && f.snippet.lines.length), 'findings carry a code excerpt');
+  const check = buf => {
+    const s = buf.toString('latin1');
+    assert.ok(s.startsWith('%PDF-1.4') && s.trimEnd().endsWith('%%EOF'));
+    // every xref offset points at its object
+    const start = Number(/startxref\n(\d+)/.exec(s)[1]);
+    assert.equal(s.slice(start, start + 4), 'xref');
+    const rows = s.slice(start).split('\n').slice(3).filter(l => / n $/.test(l));
+    rows.forEach((r, i) => assert.equal(s.slice(Number(r.slice(0, 10))).split('\n')[0], `${i + 1} 0 obj`));
+    return s;
+  };
+  const s = check(buildFindingsPdf(m));
+  assert.match(s, /\/Outlines \d+ 0 R/);
+  assert.ok((s.match(/\/Type \/Page /g) || []).length >= 4, 'several pages');
+  const text = require('zlib').inflateSync(Buffer.from(/stream\n([\s\S]*?)\nendstream/.exec(s.slice(s.indexOf('/FlateDecode') - 40))[1], 'latin1')).toString('latin1');
+  assert.match(text, /Findings report/);
+  // no findings, odd characters
+  check(buildFindingsPdf({ meta: { name: 'Пример → café' }, services: [], findings: [] }));
+  // the server builds it too
+  const { listen } = require('../src/server');
+  const { server, url } = await listen(4530);
+  try {
+    const r = await fetch(`${url}api/report/pdf?level=warn`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('content-type'), 'application/pdf');
+    check(Buffer.from(await r.arrayBuffer()));
+  } finally { server.close(); }
+});
+
 test('cli --check exits 1 on errors', () => {
   const { execFileSync } = require('child_process');
   const bin = path.join(__dirname, '..', 'bin', 'archlens.js');

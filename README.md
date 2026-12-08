@@ -148,6 +148,8 @@ In the viewer, red and amber badges on the map count errors and warnings (`B` hi
 
 The fixtures contain one example of each rule.
 
+**PDF report.** *Export → PDF report (findings)*, or *Download PDF report* in the details panel, saves a report you can hand to someone: a summary with counts per severity and rule, a linked list of every finding, then one section per rule that explains why it matters and how to fix it (with its CWE reference), followed by each finding with its location, message and the code around it. The PDF has bookmarks and clickable links. From the command line: `archlens ./svc --pdf report.pdf` (add `--check warn` to leave out notes).
+
 ![Logic tree with a dead branch](docs/screenshots/43-solver-dead-branch.png)
 
 ## The viewer

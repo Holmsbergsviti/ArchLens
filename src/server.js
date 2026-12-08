@@ -181,6 +181,12 @@ async function handleApi(req, res, url) {
       if (req.method === 'DELETE') return send(res, 200, state.deleteSystem(q.get('name') || ''));
       return send(res, 200, state.systems());
     }
+    if (route === '/api/report/pdf') {
+      if (req.method !== 'POST') throw new Error('POST a model to build the report');
+      const model = await readBody(req);
+      const level = ['error', 'warn', 'info'].includes(q.get('level')) ? q.get('level') : 'info';
+      return send(res, 200, require('./report').buildFindingsPdf(model, { level }), 'application/pdf');
+    }
     if (route === '/api/export/html') {
       if (req.method !== 'POST') throw new Error('POST a model to export');
       const model = await readBody(req);

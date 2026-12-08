@@ -387,6 +387,17 @@ function analyzeService(root, opts = {}) {
 }
 
 const RESILIENT = /timeout|retry|Retryable|CircuitBreaker|resilience|Polly|AddStandardResilienceHandler|AddPolicyHandler|backoff|tenacity/i;
+// a few lines of source around each finding, for the details panel and the PDF report
+function addSnippets(findings, text) {
+  if (!text) return;
+  const lines = text.split(/\r?\n/);
+  for (const f of findings) {
+    if (!(f.line > 0) || f.line > lines.length || f.snippet) continue;
+    const from = Math.max(1, f.line - 3), to = Math.min(lines.length, f.line + 3);
+    f.snippet = { from, lines: lines.slice(from - 1, to).map(l => l.length > 160 ? l.slice(0, 159) + '…' : l) };
+  }
+}
+
 function runChecks(svc, units, ctx) {
   const fx = checks.makeEffectsOf(units);
   const cfgResilient = Object.keys(svc.cfg.props).some(k => RESILIENT.test(k));
@@ -735,6 +746,7 @@ function assemble(svc, units, extra) {
       logic: m.logic && m.logic.length ? m.logic : undefined
     }));
     const findings = [].concat(...u.methods.map(m => m.findings || []));
+    if (findings.length) addSnippets(findings, u.fileText || u.text || '');
     findings.sort((a, b) => SEV[a.severity] - SEV[b.severity] || a.line - b.line);
     addNode({
       id, service: svc.id, category: 'component', kind: u.role.kind, tag: u.role.tag || TAGS[u.role.kind], name: u.name, label: u.name,
