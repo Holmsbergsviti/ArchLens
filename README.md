@@ -1,0 +1,236 @@
+# ArchLens
+
+ArchLens reads a source folder and draws an interactive architecture map in your browser. It shows the entry points, the components behind them, the databases, topics, queues, external systems, mail servers and identity providers they use, and every flow between them. The analysis is static: nothing is executed and nothing leaves your machine.
+
+![Single service](docs/screenshots/10-express-details.png)
+
+## Quick start
+
+```bash
+npm install                 # Node.js 18+, the only dependency is elkjs
+node bin/archlens.js        # start the viewer and pick a folder in the browser
+node bin/archlens.js ./my-service
+```
+
+After `npm link` (or a global install) the command is just `archlens`.
+
+On Windows, `archlens.cmd` runs the server hidden in the background:
+
+```bat
+archlens start          :: start in the background and open the browser
+archlens status         :: exit code 1 when the server is down
+archlens logs           :: last log lines (archlens logs -Follow to follow)
+archlens stop
+archlens restart
+archlens autostart      :: start at logon (Task Scheduler)
+archlens no-autostart
+archlens C:\src\shop    :: anything else goes to the CLI
+```
+
+The pid and log files live in `%USERPROFILE%\.archlens\` (`server.pid`, `server.log`, `server.err.log`).
+
+## CLI
+
+```
+archlens [dir...] [options]
+
+  archlens                          start the viewer and pick a folder in the browser
+  archlens ./my-service             analyse one service and open the map
+  archlens ./svc-a ./svc-b          analyse several services as one system
+  archlens --system ./platform      analyse every project below a parent folder as a system
+  archlens ./svc -o model.json      write the JSON model and exit
+  archlens ./svc --html map.html    write a self-contained offline viewer and exit
+  archlens ./svc --check            print the logic-check findings; exit code 1 if any error
+
+Options:
+  --system <parent>   treat every project below <parent> as one system
+  --name <n>          system name
+  -o, --out <file>    write the model as JSON
+  --html <file>       write a self-contained offline HTML viewer
+  --check [level]     print findings (error, warn or info; default warn), exit 1 on errors
+  -p, --port <n>      server port (default 4173, next free port if busy)
+  --no-open           do not open a browser
+  -v, --version       print the version
+  -h, --help          show this help
+```
+
+The offline viewer is a single HTML file with the viewer, the layout engine and the model inlined. It works from disk, without a server.
+
+## What it understands
+
+| Language | Frameworks and libraries |
+|---|---|
+| Java | Spring (MVC, WebFlux, Kafka, RabbitMQ, JMS, scheduling, Feign, RestTemplate, WebClient, JPA, JavaMail), Quarkus (RESTEasy, SmallRye Reactive Messaging, REST Client, Mailer, Scheduler), JAX-RS, JAX-WS, EJB (MDB, `@Schedule`), gRPC, Micronaut, Quartz |
+| Kotlin | Spring, Ktor (routing and client) |
+| C# | ASP.NET Core (controllers and minimal APIs), MassTransit, EF Core, hosted services and `BackgroundService`, typed `HttpClient`, health checks, Hangfire, MailKit |
+| JavaScript / TypeScript | Express, Fastify, Koa, Hono, NestJS, Next.js routes, Prisma, TypeORM, Sequelize, Mongoose, Knex, pg, kafkajs, amqplib, BullMQ, node-cron, axios, fetch, nodemailer |
+| Python | FastAPI, Flask, Django (urls, DRF routers, ORM), Celery (tasks and beat), SQLAlchemy, httpx, requests, smtplib, APScheduler |
+
+Configuration is read from `application.yml` / `.properties` (with profiles), `appsettings*.json`, `.env`, `docker-compose*.yml`, `pom.xml`, `build.gradle(.kts)`, `package.json`, `*.csproj`, `requirements.txt` and `pyproject.toml`. `${placeholders}` are resolved, and database URLs, topics, queues, external base URLs, mail hosts and identity providers are extracted. Passwords in connection strings are masked.
+
+### The model
+
+One JSON document: `{ meta, services, groups, nodes, links, flows, warnings, findings }`.
+
+- **Components** have a kind (controller, listener, scheduler, startup, health, service, processor, repository, client, sender), a tag such as «SCHEDULED TASK», a one-line summary and their methods with line numbers.
+- **External nodes** are databases, topics and queues, external systems, mail servers and identity providers.
+- **Links** have a type (`http`, `rpc`, `msg`, `sql`, `call`, `schedule`, `auth`, `mail`), an `async` flag and every call site.
+- **Flows**: one per entry point (HTTP operation, consumer, scheduled task, startup hook), with ordered steps `{from, to, type, text}`.
+- Components that no entry point reaches are marked **unused**.
+- Components are grouped by module or package.
+- Each method carries its **logic** tree, and components carry their **findings** (see below).
+- Schedules are written in plain English: `*/5 * * * * MON-FRI` reads «every 5 seconds on weekdays». The raw expression stays in tooltips. Spring and Quartz (6 or 7 fields with `? L # W`), Unix cron, macros like `@daily`, ISO durations like `PT5M`, `every 10s`, fixed delay and fixed rate are supported.
+
+### Systems
+
+Open several services at once, or a parent folder, to see them as one system:
+
+- Topics and queues with the same name merge into one **shared** node (orange border) that shows producers → consumers.
+- HTTP clients are matched to the other services by name: the client name, the URL host, or a `XXX_URL` variable, with `-service` / `-api` stripped. If no name matches, ArchLens matches by endpoint path. The link goes straight to the target controller.
+- Databases stay per service.
+- Flows are stitched across services into **end-to-end flows**, with steps grouped by service.
+- Topics that have producers but no consumer are reported as warnings.
+
+![System landscape](docs/screenshots/30-system-landscape.png)
+
+## Logic checks
+
+ArchLens also reads the logic inside each method of every component: `if` / `else if` / `else`, loops (including `forEach` / `map` lambdas and Python comprehensions), `try` / `catch` / `finally`, `switch` / `when` / `match`, `return` and `throw`, and the side effect of each line (database read or write, HTTP or gRPC call, published message, mail), following calls into helpers and repositories.
+
+On that tree it looks for likely bugs:
+
+| Rule | Severity | What it means |
+|---|---|---|
+| Message sent before the data is saved | error | A message or mail goes out before the database write in the same method. |
+| Message sent before the transaction commits | warning | Publishing inside `@Transactional` / `transaction.atomic` / `BeginTransaction` with no after-commit hook or outbox. |
+| Remote call inside a database transaction | warning | An HTTP or gRPC call while the transaction is open. |
+| Database write inside a loop | warning | One round trip per item and partial saves on failure. Queries, remote calls and publishes in loops are notes. |
+| HTTP call without a timeout | warning / note | Python `requests` without `timeout=` (warning); clients with no timeout, retry or circuit breaker in their file or the config (note). |
+| Exception swallowed | warning / note | An empty `catch (Exception)` / `except:` (warning); an empty catch of a narrow type, or one that only logs (note). |
+| Unreachable code | warning | Statements after a `return` / `throw` on every path. |
+| Duplicate case | warning | The same label twice in a `switch`. |
+| `@Transactional` ignored on self-call | warning | Spring proxies do not apply to `this.method()` calls. |
+
+A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it. It reports:
+
+- **Condition can never be true** (error): for example `elif nights > 14` after `if nights > 7`.
+- **Else branch can never run** and **check is always true**.
+- **Value can go negative**: a stock, balance, quantity or similar field reduced by an amount without a guard that keeps it at or above zero.
+
+Anything the solver does not understand becomes an unknown fact, so it only says “never” when that follows from what it parsed. The rules are static heuristics, though: they can flag code that is fine in context, and they do not prove the whole program correct.
+
+In the viewer, red and amber badges on the map count errors and warnings (`B` hides them), the **Findings** tab lists every finding grouped by severity and rule, and the details panel shows the findings of a component and a **▸ logic** tree for each method, with the lines that have findings highlighted. `archlens ./svc --check` prints the same findings for CI.
+
+The fixtures contain one example of each rule.
+
+![Logic tree with a dead branch](docs/screenshots/43-solver-dead-branch.png)
+
+## The viewer
+
+- **Levels**:
+  - **1 Landscape**: services as boxes, plus the shared topics. Double-click a service to expand it, and press Esc to go back.
+  - **2 Components**
+  - **3 Details**: adds module groups and summaries.
+- **Toggles**: internal calls (C), unused components (D), edge labels (L).
+- **Sidebar**:
+  - Flows, Components and External tabs.
+  - Groups fold by service, flow type or package, with Collapse all and Expand all. The selected item stays visible inside a folded group.
+  - Search expands all groups.
+- **Canvas**:
+  - Wheel to zoom, drag to pan, plus a minimap and fit.
+  - Click a box or an arrow: related items light up and the rest fades.
+  - Each link type has its own colour, dash pattern and animation:
+
+    | Type | Animation |
+    |---|---|
+    | HTTP | request and response |
+    | RPC | fast ping |
+    | Message | envelopes |
+    | Database | query and rows |
+    | Call | dot |
+    | Schedule | ticks |
+    | Auth | token |
+    | Mail | letter with delivery rings |
+
+- **Legend**: a vertical panel or a bottom bar, collapsible. Both choices are remembered.
+- **Details panel**:
+  - Description, role, methods with clickable line numbers, incoming and outgoing links, related flows and a source link.
+  - The title and the ◎ button centre the map on the selection.
+- **Flow player**:
+  - Play, pause, previous, next and stop, with «Step k / N».
+  - The current step is bright and glows. Earlier steps stay as a dimmed trail, and the camera follows each step.
+  - At the end the view zooms out to the whole flow.
+- **Open in IDE**: line numbers open the file in a running IntelliJ IDEA, inside the open project that contains it. Otherwise VS Code opens it (`code -g`), otherwise the default app.
+- **Full screen** (Z): hides the chrome. The details panel floats half-transparent.
+- **Help** (?): a normal dialog, or a nearly transparent click-through overlay.
+- **Export**: a self-contained HTML viewer, an SVG of the current view, or the JSON model.
+- **Progress**: while a folder is analysed, a progress bar shows the current step, the file being read, the elapsed time and a Cancel button (Esc also cancels). If nothing moves for 15 seconds it says which file it is stuck on. On a Mac, projects in iCloud Drive (Documents, Desktop) can be slow when their files are only in the cloud. Whole drives and the home folder are refused, and very large folders stop after 40,000 folders or 25,000 source files with a warning.
+
+![Flow player](docs/screenshots/16-express-flow-step1.png)
+
+### Hotkeys
+
+| Key | Action |
+|---|---|
+| `1` `2` `3` | Landscape / Components / Details |
+| `/` | Search |
+| `[` `]` | Previous / next flow |
+| Space | Play / pause |
+| `←` `→` | Previous / next step |
+| `F` | Fit |
+| `Z` | Full screen |
+| `+` `-` | Zoom |
+| `L` `C` `D` | Labels / internal calls / unused |
+| `B` | Bug badges from the logic checks |
+| `O` | Open folder |
+| `R` | Re-analyse |
+| `?` | Help |
+| Esc | Close help › exit full screen › stop playing › clear selection › back to the landscape |
+
+## HTTP API
+
+The server listens on `127.0.0.1` only and rejects cross-origin requests.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/health` | name, version, pid |
+| `GET /api/fs/list?path=` | sub-folders of `path` (drives when empty), marking project folders |
+| `GET /api/pick` | native folder dialog (PowerShell, osascript, zenity or kdialog) |
+| `GET /api/analyze?path=[&force=1][&job=id]` | model of one service (`job` lets the viewer poll progress) |
+| `GET /api/progress?job=`, `GET /api/cancel?job=` | progress of a running analysis, cancel it |
+| `GET /api/system?path=&path=&name=[&force=1][&job=id]` | model of several services, or of every project below one parent |
+| `GET /api/discover?path=` | projects below a folder |
+| `GET /api/open?root=&file=&line=` | open a file in the IDE |
+| `GET /api/recent`, `DELETE /api/recent?key=` | recent projects and systems |
+| `GET/POST /api/settings` | `{ home }`, the picker's Home folder (★) |
+| `GET/POST /api/systems`, `DELETE /api/systems?name=` | saved systems |
+| `POST /api/export/html` | offline viewer for a posted model |
+
+State is kept in `~/.archlens/` (`settings.json`, `recent.json`, `systems.json`). Set `ARCHLENS_HOME` to use another folder and `ARCHLENS_PORT` to change the default port.
+
+## Development
+
+```bash
+npm test                    # analyzer, CLI, export, IDE and HTTP API tests over fixtures/
+npm run screenshots         # headless Chromium run of the viewer (needs Playwright); fails on any page error
+```
+
+The fixtures in `fixtures/` cover each stack:
+
+- `express`, `nest`, `fastapi`
+- `aspnet`
+- `kotlin` (Spring), `ktor`
+- `multi-service`: three Spring services sharing Kafka topics, with an HTTP call between them
+
+Layout:
+
+```
+bin/archlens.js        CLI entry
+src/cli.js             argument parsing, file export, server start
+src/server.js          static viewer + JSON API (analysis runs in a worker thread)
+src/analyzer/          walk, config, per-language parsers, rules, effects, model, system merge, schedules
+src/ide.js             IntelliJ / VS Code / default-app opener
+src/export.js          self-contained offline viewer
+public/                viewer (vanilla JS + SVG + CSS, laid out by ELK)
+archlens.ps1/.cmd      Windows background helper
+```

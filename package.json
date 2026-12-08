@@ -1,0 +1,16 @@
+{
+  "name": "archlens",
+  "version": "1.0.0",
+  "description": "Static analysis of a source folder rendered as an interactive architecture map in the browser.",
+  "main": "src/analyzer/index.js",
+  "bin": { "archlens": "bin/archlens.js" },
+  "scripts": {
+    "postinstall": "node scripts/postinstall.js",
+    "start": "node src/cli.js",
+    "test": "node test/run.js",
+    "screenshots": "node scripts/screenshots.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT",
+  "dependencies": { "elkjs": "^0.12.2" }
+}

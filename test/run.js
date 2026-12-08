@@ -1,0 +1,287 @@
+'use strict';
+// Test suite: node test/run.js  (uses node:test, no extra dependencies)
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+process.env.ARCHLENS_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-test-'));
+process.env.ARCHLENS_NO_IDE = '1';
+
+const analyzer = require('../src/analyzer');
+const { describe: describeSchedule } = require('../src/analyzer/schedule');
+const FIX = path.join(__dirname, '..', 'fixtures');
+
+const cache = {};
+const model = name => cache[name] || (cache[name] = analyzer.analyze(path.join(FIX, name)));
+const comp = (m, name) => m.nodes.find(n => n.category === 'component' && n.name === name);
+const types = m => new Set(m.links.map(l => l.type));
+const flowNames = m => m.flows.map(f => f.name);
+
+function checkInvariants(m) {
+  const ids = new Set(m.nodes.map(n => n.id));
+  for (const l of m.links) { assert.ok(ids.has(l.from), `link from ${l.from}`); assert.ok(ids.has(l.to), `link to ${l.to}`); }
+  for (const f of m.flows) for (const s of f.steps) { assert.ok(ids.has(s.from), `step from ${s.from}`); assert.ok(ids.has(s.to), `step to ${s.to}`); assert.ok(s.type && s.text != null); }
+  const groups = new Set(m.groups.map(g => g.id));
+  for (const n of m.nodes.filter(n => n.category === 'component')) {
+    assert.ok(groups.has(n.group), `${n.name} has a group`);
+    assert.ok(n.tag && n.summary, `${n.name} has tag and summary`);
+    for (const mt of n.methods || []) assert.ok(mt.line > 0, `${n.name}.${mt.name} has a line`);
+  }
+  assert.ok(m.groups.length >= 2, 'at least two groups');
+}
+
+test('schedules in plain English', () => {
+  assert.equal(describeSchedule('*/5 * * * * MON-FRI', 'cron'), 'every 5 seconds on weekdays');
+  assert.equal(describeSchedule('0 0 9-17 * * MON-FRI', 'cron'), 'every hour from 09:00 to 17:00 on weekdays');
+  assert.match(describeSchedule('0 0 10 ? * 6#3 *', 'cron'), /third Friday/);
+  assert.equal(describeSchedule('60000', 'fixedDelay'), '1 minute after the previous run finishes');
+  assert.match(describeSchedule('@daily', 'cron'), /every day/);
+  assert.match(describeSchedule('PT5M', 'every'), /5 minutes/);
+  assert.match(describeSchedule('0 */2 * * *', 'cron'), /every 2 hours/);
+});
+
+test('express fixture', () => {
+  const m = model('express');
+  checkInvariants(m);
+  assert.equal(m.meta.name, 'catalog-api');
+  assert.equal(comp(m, 'products').kind, 'controller');
+  assert.equal(comp(m, 'productRepository').kind, 'repository');
+  assert.equal(comp(m, 'stock-consumer').kind, 'listener');
+  assert.equal(comp(m, 'reindex').kind, 'scheduler');
+  assert.ok(comp(m, 'legacyAudit').unused, 'legacyAudit is unused');
+  assert.ok(!comp(m, 'productService').unused);
+  for (const t of ['http', 'msg', 'sql', 'mail', 'schedule', 'call']) assert.ok(types(m).has(t), t);
+  assert.ok(flowNames(m).includes('POST /api/products'));
+  assert.ok(m.nodes.some(n => n.kind === 'database' && /PostgreSQL/.test(n.name)));
+  const db = m.nodes.find(n => n.kind === 'database');
+  assert.ok(!/secret/.test(JSON.stringify(db)), 'database password is masked');
+  const post = m.flows.find(f => f.name === 'POST /api/products');
+  assert.ok(post.steps.length >= 3);
+  assert.equal(post.steps[0].type, 'http');
+});
+
+test('nest fixture', () => {
+  const m = model('nest');
+  checkInvariants(m);
+  assert.equal(comp(m, 'OrdersController').kind, 'controller');
+  assert.equal(comp(m, 'ShipmentListener').kind, 'listener');
+  assert.equal(comp(m, 'OrderExpiryScheduler').kind, 'scheduler');
+  assert.ok(m.nodes.some(n => n.kind === 'queue' && n.name === 'orders.created'));
+  assert.ok(flowNames(m).some(n => /every 30 minutes/.test(n)));
+});
+
+test('fastapi fixture', () => {
+  const m = model('fastapi');
+  checkInvariants(m);
+  assert.equal(comp(m, 'bookings').kind, 'controller');
+  assert.equal(comp(m, 'BookingRepository').kind, 'repository');
+  assert.ok(m.nodes.some(n => n.kind === 'idp'));
+  assert.ok(types(m).has('auth'));
+  assert.ok(m.flows.some(f => f.kind === 'startup'));
+  assert.ok(flowNames(m).some(n => /every day at 03:00/.test(n)));
+});
+
+test('aspnet fixture', () => {
+  const m = model('aspnet/Inventory.Api');
+  checkInvariants(m);
+  assert.equal(comp(m, 'ProductsController').kind, 'controller');
+  assert.equal(comp(m, 'StockLowConsumer').kind, 'listener');
+  assert.equal(comp(m, 'RestockWorker').kind, 'scheduler');
+  assert.equal(comp(m, 'DatabaseHealthCheck').kind, 'health');
+  assert.ok(m.nodes.some(n => n.kind === 'mail'));
+  assert.ok(flowNames(m).includes('GET /api/stock/{sku}'), 'minimal API route');
+  assert.ok(!/Password=(?!\*)/.test(JSON.stringify(m)), 'connection string password is masked');
+});
+
+test('kotlin fixture', () => {
+  const m = model('kotlin');
+  checkInvariants(m);
+  assert.equal(comp(m, 'ShipmentController').kind, 'controller');
+  assert.equal(comp(m, 'OrderPaidListener').kind, 'listener');
+  assert.ok(m.nodes.some(n => n.kind === 'queue' && n.name === 'orders.paid'), '${...} placeholder resolved');
+  assert.ok(flowNames(m).some(n => /1 minute after the previous run finishes/.test(n)));
+});
+
+test('ktor fixture', () => {
+  const m = model('ktor');
+  checkInvariants(m);
+  assert.ok(flowNames(m).includes('POST /reviews'));
+  assert.ok(types(m).has('sql'));
+});
+
+test('multi-service system', () => {
+  const m = analyzer.analyzeParent(path.join(FIX, 'multi-service'), {});
+  checkInvariants(m);
+  assert.equal(m.meta.mode, 'system');
+  assert.equal(m.services.length, 3);
+  const shared = m.nodes.filter(n => n.shared).map(n => n.name).sort();
+  assert.deepEqual(shared, ['orders.created', 'payments.completed']);
+  const cross = m.links.find(l => l.cross);
+  assert.ok(cross, 'cross-service link');
+  assert.equal(cross.from, 'order-service:PaymentClient');
+  assert.equal(cross.to, 'payment-service:PaymentController');
+  const e2e = m.flows.filter(f => f.kind === 'e2e');
+  assert.ok(e2e.length >= 1);
+  assert.ok(e2e.some(f => f.services.length === 3), 'an end-to-end flow spans all three services');
+  assert.ok(m.warnings.some(w => /notifications\.audit/.test(w.text)), 'topic without consumer warning');
+  assert.ok(comp(m, 'LegacyExportService').unused);
+  assert.ok(m.nodes.some(n => n.kind === 'database' && n.service === 'order-service'));
+  assert.ok(m.nodes.some(n => n.kind === 'database' && n.service === 'payment-service'), 'databases stay per service');
+});
+
+test('discover finds the projects below a parent', () => {
+  const found = analyzer.discover(path.join(FIX, 'multi-service')).map(p => path.basename(p.path)).sort();
+  assert.deepEqual(found, ['notification-service', 'order-service', 'payment-service']);
+});
+
+test('cli argument parsing', () => {
+  const { parseArgs } = require('../src/cli');
+  const o = parseArgs(['a', 'b', '--name', 'Shop', '-o', 'm.json', '--html=x.html', '-p', '5000', '--no-open']);
+  assert.deepEqual(o.dirs, ['a', 'b']);
+  assert.equal(o.name, 'Shop'); assert.equal(o.out, 'm.json'); assert.equal(o.html, 'x.html'); assert.equal(o.port, 5000); assert.equal(o.open, false);
+  assert.equal(parseArgs(['--system', 'p']).system, 'p');
+  assert.throws(() => parseArgs(['--bogus']));
+});
+
+test('offline html export is self-contained', () => {
+  const { buildOfflineHtml } = require('../src/export');
+  const m = model('ktor');
+  const html = buildOfflineHtml(m);
+  assert.ok(html.includes('window.ARCHLENS_OFFLINE = true'));
+  assert.ok(html.includes('"reviews-service"'));
+  assert.ok(!/<script src=/.test(html), 'no external scripts');
+  assert.ok(!/<link rel="stylesheet"/.test(html), 'no external stylesheets');
+});
+
+test('open in IDE refuses files outside the root', () => {
+  const { openFile } = require('../src/ide');
+  const { walk } = require('../src/analyzer/walk');
+  const root = path.join(FIX, 'ktor');
+  const file = walk(root).find(f => f.lang).rel;
+  const r = openFile(root, file, 3);
+  assert.equal(r.ok, true);
+  assert.equal(r.line, 3);
+  assert.throws(() => openFile(root, '../../package.json', 1), /outside/);
+});
+
+test('http server API', async () => {
+  const { listen } = require('../src/server');
+  const { server, url } = await listen(4500);
+  try {
+    const get = async (p, opts) => { const r = await fetch(url + p.replace(/^\//, ''), opts); return { status: r.status, body: await r.json() }; };
+    const h = await get('/api/health');
+    assert.equal(h.body.name, 'archlens');
+    const ls = await get(`/api/fs/list?path=${encodeURIComponent(FIX)}`);
+    assert.ok(ls.body.entries.some(e => e.name === 'express' && e.project));
+    const a = await get(`/api/analyze?path=${encodeURIComponent(path.join(FIX, 'ktor'))}`);
+    assert.equal(a.status, 200); assert.equal(a.body.meta.name, 'reviews-service');
+    const s = await get(`/api/system?path=${encodeURIComponent(path.join(FIX, 'multi-service'))}&name=Shop`);
+    assert.equal(s.body.meta.mode, 'system');
+    const d = await get(`/api/discover?path=${encodeURIComponent(path.join(FIX, 'multi-service'))}`);
+    assert.equal(d.body.projects.length, 3);
+    const rec = await get('/api/recent');
+    assert.ok(rec.body.length >= 2, 'recent projects recorded');
+    const sv = await get('/api/systems', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Shop', paths: [path.join(FIX, 'express')] }) });
+    assert.equal(sv.status, 200);
+    assert.ok((await get('/api/systems')).body.some(x => x.name === 'Shop'));
+    const st = await get('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ home: FIX }) });
+    assert.equal(st.body.effectiveHome, FIX);
+    const bad = await get('/api/analyze?path=/definitely/not/here');
+    assert.equal(bad.status, 400);
+    const cors = await fetch(url + 'api/health', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(cors.status, 403);
+    const page = await fetch(url);
+    assert.match(await page.text(), /ArchLens/);
+    const trav = await fetch(url + '..%2f..%2fpackage.json');
+    assert.notEqual(trav.status, 200);
+  } finally { server.close(); }
+});
+
+// ---------------------------------------------------------------- logic checks
+test('logic tree: branches, loops, try/catch, switch', () => {
+  const logic = require('../src/analyzer/logic');
+  const js = logic.parse(`
+    if (a > 1) { x(); } else if (b) { y(); } else { return z; }
+    for (const i of items) { save(i); }
+    try { call(); } catch (e) { }
+    switch (k) { case 1: one(); break; default: other(); }
+    list.forEach(i => { touch(i); });`, 'js');
+  assert.deepEqual(js.map(n => n.t), ['if', 'loop', 'try', 'switch', 'loop']);
+  assert.equal(js[0].cond, 'a > 1');
+  assert.equal(js[0].else[0].t, 'if');
+  assert.equal(js[2].catches[0].empty, true);
+  assert.equal(js[3].cases.length, 2);
+  const py = logic.parse(`
+if a:
+    x()
+elif b:
+    y()
+for i in items:
+    save(i)
+else:
+    done()
+try:
+    call()
+except ValueError:
+    pass
+def helper():
+    return 1
+z = 2`, 'python');
+  assert.deepEqual(py.map(n => n.t), ['if', 'loop', 'try', 'stmt', 'stmt']);
+  assert.equal(py[2].catches[0].empty, true);
+  assert.ok(py[3].def, 'nested def is opaque');
+});
+
+test('condition solver', () => {
+  const s = require('../src/analyzer/solver');
+  const P = t => s.parseCondition(t).f;
+  const sat = (...fs) => s.satisfiable(fs.map(P));
+  assert.equal(sat('x > 5', 'x < 3'), false);
+  assert.equal(sat('x > 0.5', 'x < 0.6'), true, 'reals, not integers');
+  assert.equal(sat('a - b >= 10', 'a < b'), false);
+  assert.equal(sat('status == "PAID"', 'status == "NEW"'), false);
+  assert.equal(sat('o != null && o.total > 0', 'o == null'), false);
+  assert.equal(sat('!(n <= 7)', 'n <= 7'), false);
+  assert.equal(sat('nights <= 7', 'nights > 14'), false);
+  assert.equal(sat('foo(x) && y', '!foo(x)'), false, 'opaque atoms');
+  assert.equal(sat('not host in names', 'host'), true, 'membership is opaque, not a contradiction');
+  assert.equal(sat('a ? b : c', '!b'), true, 'unparsed conditions never prove anything');
+});
+
+test('logic checks find the demo bugs in the fixtures', () => {
+  const m = analyzer.analyzeParent(FIX, {});
+  const has = (rule, comp, method) => m.findings.some(f => f.rule === rule && f.component === comp && f.method === method);
+  assert.ok(has('publish-before-save', 'productService', 'restock'));
+  assert.ok(has('write-in-loop', 'productService', 'importAll'));
+  assert.ok(has('duplicate-case', 'productService', 'categoryLabel'));
+  assert.ok(has('dead-branch', 'BookingService', 'price'));
+  assert.ok(has('swallowed-exception', 'BookingService', 'cancel'));
+  assert.ok(has('http-no-timeout', 'InventoryClient', 'availability'));
+  assert.ok(has('can-go-negative', 'StockService', 'Ship'));
+  assert.ok(has('remote-call-in-transaction', 'OrderService', 'placeOrder'));
+  assert.ok(has('publish-in-transaction', 'OrderService', 'placeOrder'));
+  assert.ok(has('swallowed-exception', 'PaymentService', 'charge'));
+  assert.ok(has('unreachable-code', 'PaymentService', 'currencyFor'));
+  // guarded code is not flagged
+  assert.ok(!has('can-go-negative', 'StockService', 'Reserve'), 'Reserve checks the quantity first');
+  assert.ok(!has('publish-before-save', 'StockService', 'Reserve'), 'the early-return branch does not reach the save');
+  assert.ok(!m.findings.some(f => f.component === 'RestockWorker'), 'timer loops are not per-item loops');
+  // the logic tree is in the model
+  const os = comp(m, 'OrderService');
+  const lg = os.methods.find(x => x.name === 'placeOrder').logic;
+  assert.ok(lg.some(n => (n.fx || []).some(e => e.t === 'http')), 'effects are typed');
+  assert.ok(m.findings.every(f => f.id && f.node && f.line > 0));
+});
+
+test('cli --check exits 1 on errors', () => {
+  const { execFileSync } = require('child_process');
+  const bin = path.join(__dirname, '..', 'bin', 'archlens.js');
+  let code = 0, out = '';
+  try { out = execFileSync(process.execPath, [bin, path.join(FIX, 'fastapi'), '--check'], { encoding: 'utf8' }); } catch (e) { code = e.status; out = e.stdout; }
+  assert.equal(code, 1);
+  assert.match(out, /Condition can never be true/);
+  const ok = execFileSync(process.execPath, [bin, path.join(FIX, 'ktor'), '--check', 'error'], { encoding: 'utf8' });
+  assert.match(ok, /0 error\(s\)/);
+});

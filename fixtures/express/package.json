@@ -1,0 +1,2 @@
+{ "name": "catalog-api", "version": "1.0.0", "main": "src/app.js",
+  "dependencies": { "express": "^4.19.0", "pg": "^8.11.0", "axios": "^1.7.0", "kafkajs": "^2.2.4", "node-cron": "^3.0.3", "nodemailer": "^6.9.0", "bullmq": "^5.7.0" } }

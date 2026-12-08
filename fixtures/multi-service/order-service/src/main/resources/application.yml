@@ -1,0 +1,19 @@
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:orders-db}:5432/orders
+  kafka:
+    bootstrap-servers: kafka:9092
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://keycloak:8080/realms/acme
+app:
+  topics:
+    order-created: orders.created
+    payment-completed: payments.completed
+clients:
+  payment:
+    url: ${PAYMENT_URL:http://localhost:8081}

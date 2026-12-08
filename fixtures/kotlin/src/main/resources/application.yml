@@ -1,0 +1,9 @@
+spring:
+  datasource:
+    url: jdbc:mariadb://shipping-db:3306/shipping
+  rabbitmq:
+    host: rabbitmq
+carrier:
+  api-url: https://api.fastcarrier.com/v1
+shipping:
+  queue: orders.paid

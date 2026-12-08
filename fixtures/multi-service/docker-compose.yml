@@ -1,0 +1,18 @@
+services:
+  order-service:
+    build: ./order-service
+    environment:
+      PAYMENT_URL: http://payment-service:8080
+    depends_on: [orders-db, kafka]
+  payment-service:
+    build: ./payment-service
+  notification-service:
+    build: ./notification-service
+  orders-db:
+    image: postgres:16
+  payments-db:
+    image: postgres:16
+  kafka:
+    image: bitnami/kafka:3.7
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0

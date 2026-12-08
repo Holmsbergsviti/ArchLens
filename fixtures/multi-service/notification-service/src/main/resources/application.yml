@@ -1,0 +1,6 @@
+spring:
+  application:
+    name: notification-service
+  mail:
+    host: smtp.mailgun.org
+    port: 587
