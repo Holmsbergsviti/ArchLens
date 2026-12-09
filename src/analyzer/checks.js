@@ -33,11 +33,11 @@ const TX_BODY =/\bBeginTransaction(Async)?\b|\bTransactionScope\b|\$transaction\
 function isTransactional(u, m) {
   const anns = [].concat(m.annotations || [], u.annotations || []).map(a => a.name);
   if (anns.some(a => /^(Transactional|TransactionAttribute|transaction\.atomic|atomic)$/.test(a))) return true;
-  return TX_BODY.test(m.body || '') || ormSessionTx(u, m);
+  return TX_BODY.test(m.body || '');
 }
 // A SQLAlchemy Session (sync or async) begins a transaction on first use and
-// holds it until commit: every statement a method runs through a session it
-// was handed is in one transaction, unless the method commits on its own.
+// holds it until commit: the writes a method makes through a session it was
+// handed land together, unless the method commits on its own.
 function ormSessionTx(u, m) {
   if (u.lang !== 'python') return false;
   return (m.params || []).some(p => /^(Async)?Session$/.test(String(p.type || '').split('.').pop()));
@@ -106,7 +106,9 @@ function analyzeMethod(u, m, ctx) {
   ctx = Object.assign({}, ctx, { scratch });
 
   // ---- rule: database writes / remote calls inside loops
-  const txLoop = isTransactional(u, m);
+  // For loop writes a SQLAlchemy session counts as the transaction too: it
+  // decides whether a failure halfway leaves part of the data saved.
+  const txLoop = isTransactional(u, m) || ormSessionTx(u, m);
   for (const e of placed) {
     if (scratch) break;
     const loop = e.path.find(nd => nd.t === 'loop' && e.ev.pos >= (nd.bodyStart != null ? nd.bodyStart : nd.headEnd) && !POLLING.test(nd.head || ''));
