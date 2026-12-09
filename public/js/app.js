@@ -354,16 +354,23 @@
   // ---------- full screen ----------
   A.toggleFullscreen = function (on, opts = {}) {
     const app = AL.$('#app');
+    // Embedded, full screen is the host's: it takes the frame to real full
+    // screen and the panels stay, so nothing is hidden. Standalone, the
+    // button hides the panels to give the map the window.
+    if (AL.embed) {
+      const v = on == null ? !A.hostFullscreen : on;
+      A.hostFullscreen = v;
+      if (!opts.fromHost) A.postToHost({ type: 'archlens:fullscreen', on: v });
+      requestAnimationFrame(() => { AL.camera.updateMinimap(); });
+      return v;
+    }
     const v = on == null ? !app.classList.contains('fullscreen') : on;
     app.classList.toggle('fullscreen', v);
-    // Embedded, the page around the viewer decides: it takes the frame to
-    // real (browser) full screen, and tells us when the user leaves it.
-    if (AL.embed) { if (!opts.fromHost) A.postToHost({ type: 'archlens:fullscreen', on: v }); }
-    else AL.store.set('fullscreen', v);
+    AL.store.set('fullscreen', v);
     requestAnimationFrame(() => AL.camera.updateMinimap());
     return v;
   };
-  A.isFullscreen = () => AL.$('#app').classList.contains('fullscreen');
+  A.isFullscreen = () => (AL.embed ? !!A.hostFullscreen : AL.$('#app').classList.contains('fullscreen'));
 
   // ---------- canvas events ----------
   function nodeTip(id) {
@@ -571,7 +578,7 @@
 
   // shortcuts used by the header, the tips card and the help
   A.showFindings = function () {
-    if (A.isFullscreen()) A.toggleFullscreen(false);
+    if (!AL.embed && A.isFullscreen()) A.toggleFullscreen(false);
     AL.sidebar.setTab('findings');
     if (!AL.state.toggles.findings) A.setToggle('findings', true);
   };
@@ -624,7 +631,7 @@
     if (k === 'z' || k === 'Z') { handled(); A.toggleFullscreen(); return; }
     if (!has) return;
     if (k === '1' || k === '2' || k === '3') { handled(); A.setLevel(+k); }
-    else if (k === '/') { handled(); if (A.isFullscreen()) A.toggleFullscreen(false); AL.$('#search').focus(); AL.$('#search').select(); }
+    else if (k === '/') { handled(); if (!AL.embed && A.isFullscreen()) A.toggleFullscreen(false); AL.$('#search').focus(); AL.$('#search').select(); }
     else if (k === '[') { handled(); stepFlow(-1); }
     else if (k === ']') { handled(); stepFlow(1); }
     else if (k === ' ') { handled(); if (AL.player.flow) AL.player.toggle(); else stepFlow(1); }
