@@ -1,8 +1,52 @@
 # ArchLens
 
-ArchLens reads a source folder and draws an interactive architecture map in your browser. It shows the entry points, the components behind them, the databases, topics, queues, external systems, mail servers and identity providers they use, and every flow between them. The analysis is static: nothing is executed and nothing leaves your machine.
+**Point it at any codebase. Get a live, clickable map of how it really works, and the bugs hiding in its logic.**
 
-![Single service](docs/screenshots/10-express-details.png)
+ArchLens reads a source folder (or a GitHub repository) and draws an
+interactive architecture map in your browser: every entry point, the components
+behind it, the databases, queues, topics, outside services, mail servers and
+identity providers they use, and every flow between them. Then it reads the
+logic inside each method and flags the bugs that code review misses: a message
+sent before the data is saved, a balance check two requests can both pass,
+money truncated instead of rounded, a branch that can never run.
+
+The analysis is static. Nothing is executed, and nothing leaves your machine.
+
+![A single service: routes, components, databases and outside systems](docs/screenshots/10-express-details.png)
+
+```bash
+npm install && node bin/archlens.js ./my-service
+```
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/16-express-flow-step1.png" alt="Playing a request flow step by step"><br><b>Play a flow.</b> Watch one request travel through the map, step by step.</td>
+<td width="50%"><img src="docs/screenshots/30-system-landscape.png" alt="Several services as one system"><br><b>Whole systems.</b> Point it at a folder of services and see how they talk.</td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/40-system-findings.png" alt="Findings list grouped by severity and rule"><br><b>Logic bugs, on the map.</b> Red and amber badges on the boxes, a findings list, and a PDF report.</td>
+<td><img src="docs/screenshots/42-method-logic.png" alt="A method's logic tree with the lines that have findings"><br><b>Read any method as a tree.</b> Branches, loops, calls and side effects, with the bad lines lit up.</td>
+</tr>
+</table>
+
+## Why you'll like it
+
+- **Onboard in minutes, not weeks.** Open a service you have never seen and know
+  its routes, jobs, data stores and dependencies before you read a line.
+- **Five languages, the frameworks you use.** Java, Kotlin, C#, JavaScript /
+  TypeScript and Python, from Spring and ASP.NET Core to Express, NestJS,
+  FastAPI, Django and Celery (full list below).
+- **Finds real bugs, not lint.** Over 20 logic checks, backed by a small
+  built-in condition solver, aimed at the mistakes that cost money and data.
+- **Fits your workflow.** One command for the viewer, `--check` for CI (exit
+  code 1 on errors), `--html` for a single self-contained file you can send to
+  anyone, `--pdf` for a report, JSON for your own tools.
+- **Zero setup, zero cloud.** Node.js 18+, one dependency (the layout engine),
+  and a viewer that runs on `localhost`.
+
+ArchLens also powers the architecture map in every
+[Vemirix](https://github.com/Holmsbergsviti/vemirix-frontend) security scan,
+where each security finding is pinned to the component it lives in.
 
 ## Quick start
 
