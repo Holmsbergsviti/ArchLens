@@ -178,6 +178,15 @@ function analyzeMethod(u, m, ctx) {
   // ---- day counts that leave out the last day
   dayCount(u, m, tree, add, ctx);
 
+  // ---- 32-bit truncation of money or counts (x | 0, toInt(x * y))
+  overflow32(u, m, add, ctx);
+
+  // ---- date and time strings without a time zone, in a project that stores time zones
+  localDate(u, m, add, ctx);
+
+  // ---- discounts applied once per user-supplied code, with duplicates allowed
+  stacking(u, m, tree, add, ctx);
+
   // ---- read, check, then write the read value back (lost update / TOCTOU)
   readCheckWrite(u, m, tree, add, tx);
 
@@ -207,6 +216,13 @@ function solve(tree, m, add, ctx, u) {
   const body = m.body || '';
   // values that come straight from the request: {name -> {pos, checks: [if nodes], uses: [{nd, path}]}}
   const inputs = inputVars(m, body);
+  for (const [v, inp] of Array.from(inputs)) {
+    const call = /^\s*(?:await\s+)?(?:[\w$]+\.)*([\w$]+)\s*\(/.exec(inp.rhs || '');
+    if (!call) continue;
+    if (/positive|natural|unsigned|non_?neg/i.test(call[1])) { inputs.delete(v); continue; }
+    const sum = ctx.summary && ctx.summary(call[1]);
+    if (sum && sum.positive) inputs.delete(v);
+  }
 
   function assigned(stmtText) {
     const out = new Set();
@@ -245,6 +261,8 @@ function solve(tree, m, add, ctx, u) {
       if (nd.t === 'stmt' || nd.t === 'return') {
         const text = body.slice(nd.start, nd.end);
         if (!ctx.scratch) negative(nd, text, path);
+        if (nd.t === 'return' && ctx.onReturn) ctx.onReturn(text, path);
+        if (!ctx.scratch && ctx.facts) transition(nd, text, path);
         const code = text.replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
         if (!REPORTING.test(code)) for (const [v, inp] of inputs) if (nd.start > inp.end && wordIn(v, code)) inp.uses.push({ nd, path, text: code });
         const as = assigned(text);
@@ -257,6 +275,23 @@ function solve(tree, m, add, ctx, u) {
       if (nd.t === 'switch') { for (const c of nd.cases) block(c.kids, path); path = forget(path, assigned(body.slice(nd.start, nd.end))); continue; }
       if (nd.t === 'block') { block(nd.kids || [], path); continue; }
     }
+  }
+  // UPDATE t SET status = 'X' after checks that only rule out some states (a deny-list):
+  // a record in a final state such as 'refunded' or 'cancelled' still gets through
+  function transition(nd, text, path) {
+    const x = /\bUPDATE\s+["`[]?(\w+)["`\]]?\s+SET\s+(\w+)\s*=\s*'(\w+)'/i.exec(text);
+    if (!x || !path.length) return;
+    const table = x[1].toLowerCase(), col = x[2], target = x[3];
+    const states = ctx.facts.states(table, col);
+    const guards = new Set();
+    for (const f of path) for (const t of solver.termsOf(f)) if (t === col || t.endsWith('.' + col) || t.endsWith(`["${col}"]`) || t.endsWith(`['${col}']`)) guards.add(t);
+    if (!guards.size) return;
+    const term = Array.from(guards)[0];
+    count++;
+    const bad = states.filter(k => k !== target && FINAL_STATE.test(k) && solver.satisfiable(path.concat([solver.parseCondition(`${term} == "${k}"`).f])) === true);
+    if (!bad.length) return;
+    const allowed = states.filter(k => k !== target && !bad.includes(k) && solver.satisfiable(path.concat([solver.parseCondition(`${term} == "${k}"`).f])) === true);
+    add('state-bypass', 'warn', 'State check lets a finished record through', `This sets ${table}.${col} to '${target}', but the checks before it only rule out some states. A record in state ${bad.map(k => `'${k}'`).join(' or ')} passes them too, so it can move from ${bad.map(k => `'${k}'`).join('/')} to '${target}' (for example a refunded ticket that is still checked in, or a cancelled order that is still shipped). Check for the states that are allowed${allowed.length ? ` (${term} == '${allowed[0]}')` : ''} instead of the ones that are not, ideally in the UPDATE itself: … WHERE id = ? AND ${col} = '${allowed[0] || '…'}'.`, nd.start, { solver: true });
   }
   // a quantity reduced by another value without a guard that keeps it >= 0
   function negative(nd, text, path) {
@@ -326,7 +361,7 @@ function inputVars(m, body) {
     const name = x[2];
     count.set(name, (count.get(name) || 0) + 1);
     if (!INPUT_SRC.test(x[3]) || !AMOUNT_NAME.test(name)) continue;
-    if (!out.has(name)) out.set(name, { pos: x.index + x[1].length, end: x.index + x[0].length, checks: [], uses: [] });
+    if (!out.has(name)) out.set(name, { pos: x.index + x[1].length, end: x.index + x[0].length, rhs: x[3], checks: [], uses: [] });
   }
   // const { qty, price } = req.body
   const dz = /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(req\.(?:body|query|params)|request\.(?:body|json))/g;
@@ -430,6 +465,123 @@ function readCheckWrite(u, m, tree, add, tx) {
   }
 }
 
+const FINAL_STATE = /^(refunded|cancell?ed|void(ed)?|deleted|expired|revoked|rejected|failed|closed|archived|returned|charged_?back|disputed|banned|used|redeemed|checked_?in|completed|fulfilled|delivered|shipped|paid_?out|settled|withdrawn)$/i;
+
+// facts about the whole service: known states of status-like columns, helpers that truncate to 32 bits, time zones
+function makeFacts(units) {
+  const states = new Map(), truncators = new Set(), zoneHelpers = new Set();
+  const put = (k, v) => { if (!states.has(k)) states.set(k, new Set()); states.get(k).add(v); };
+  let tzField = false;
+  const seen = new Set();
+  for (const u of units) {
+    const text = u.fileText || u.text || '';
+    if (seen.has(text)) continue; seen.add(text);
+    let x;
+    const upd = /\bUPDATE\s+["`[]?(\w+)["`\]]?\s+SET\s+(\w+)\s*=\s*'(\w+)'/gi;
+    while ((x = upd.exec(text))) { put(`${x[1].toLowerCase()}.${x[2]}`, x[3]); put(x[2], x[3]); }
+    const inl = /\b(\w+)\s+(?:NOT\s+)?IN\s*\(\s*('\w+'(?:\s*,\s*'\w+')*)\s*\)/gi;
+    while ((x = inl.exec(text))) for (const v of x[2].match(/'(\w+)'/g)) put(x[1], v.slice(1, -1));
+    const cmp = /\.(status|state|phase|stage)\s*(?:[!=]==?|is not|is)\s*['"](\w+)['"]/g;
+    while ((x = cmp.exec(text))) put(x[1], x[2]);
+    const tr = /function\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s+(?:\2\s*(?:\|\s*0|>>>?\s*0)|~~\s*\2)\s*;?\s*\}|(?:const|let|var)\s+([\w$]+)\s*=\s*\(?\s*([\w$]+)\s*\)?\s*=>\s*\(?\s*(?:\4\s*(?:\|\s*0|>>>?\s*0)|~~\s*\4)\s*\)?\s*[;\n]/g;
+    while ((x = tr.exec(text))) truncators.add(x[1] || x[3]);
+    if (/\b(time_?zone|tz_?name)\b/i.test(text)) tzField = true;
+    const zh = /(?:function\s+|(?:const|let|var|def)\s+)([\w$]*(?:[Zz]oned|[Tt]o[Uu]tc|[Ff]rom[Zz]one|[Ii]n[Zz]one|tz_?localize|make_aware|localize)[\w$]*)/g;
+    while ((x = zh.exec(text))) zoneHelpers.add(x[1]);
+  }
+  return {
+    states: (table, col) => Array.from(new Set([...(states.get(`${table}.${col}`) || []), ...(states.get(col) || [])])),
+    truncators, tzField, zoneHelpers
+  };
+}
+
+// what a helper guarantees about its result, from its return statements (solver-checked)
+//   positive: every return is either "nothing" (null, undefined, 0, false) or a number proved > 0
+function summarize(u, m, ctx) {
+  const tree = logic.parse(m.body || '', u.lang);
+  const rets = [];
+  solve(tree, m, () => {}, Object.assign({}, ctx, { scratch: true, facts: null, summary: null, stats: { conditions: 0 }, onReturn: (text, path) => rets.push({ text, path }) }), u);
+  if (!rets.length) return { positive: false };
+  const NOTHING = /^(null|None|undefined|nil|false|False|0|NaN|''|"")$/;
+  const pos = (v, facts) => /^[A-Za-z_$][\w$.]*$/.test(v) && solver.satisfiable(facts.concat([solver.parseCondition(`${solver.normTerm(v)} <= 0`).f])) === false;
+  let some = false;
+  for (const r of rets) {
+    const e = r.text.replace(/^\s*return\b\s*/, '').replace(/;\s*$/, '').trim();
+    if (NOTHING.test(e)) continue;
+    let ok = false, t;
+    if ((t = /^(.+?)\s*\?(?!\.)\s*([\w$.]+)\s*:\s*(.+)$/.exec(e))) {
+      const c = solver.parseCondition(t[1]).f;
+      if (NOTHING.test(t[3].trim())) ok = pos(t[2], r.path.concat([c]));
+      else if (NOTHING.test(t[2].trim())) { const t2 = /^\s*([\w$.]+)\s*$/.exec(t[3]); ok = !!t2 && pos(t2[1], r.path.concat([solver.not(c)])); }
+    } else if ((t = /^([\w.]+)\s+if\s+(.+?)\s+else\s+(.+)$/.exec(e))) {
+      ok = NOTHING.test(t[3].trim()) && pos(t[1], r.path.concat([solver.parseCondition(t[2]).f]));
+    } else ok = pos(e, r.path);
+    if (!ok) return { positive: false };
+    some = true;
+  }
+  return { positive: some };
+}
+
+// money or counts squeezed into 32 bits: (a * b) | 0, toInt(a * b) where toInt is n => n | 0
+const WRAP_AT = 2147483647;
+function overflow32(u, m, add, ctx) {
+  const body = m.body || '';
+  if (u.lang !== 'js' && u.lang !== 'ts') return;
+  const facts = ctx.facts || { truncators: new Set() };
+  const hits = [];
+  let x;
+  const direct = /(\(\s*[^()\n]*\*[^()\n]*\)|[\w$.[\]'"]+\s*\*\s*[\w$.[\]'"]+)\s*(\|\s*0|>>\s*0)\b|~~\s*(\([^()\n]*\*[^()\n]*\))/g;
+  while ((x = direct.exec(body))) hits.push({ pos: x.index, expr: x[0], prod: x[1] || x[3] });
+  for (const name of facts.truncators) {
+    const re = new RegExp(`(?:^|[^\\w$.])(${esc(name)})\\s*\\(([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*)\\)`, 'g');
+    while ((x = re.exec(body))) if (/\*/.test(x[2])) hits.push({ pos: x.index + x[0].indexOf(x[1]), expr: `${x[1]}(${x[2]})`, prod: x[2], via: x[1] });
+  }
+  for (const h of hits) {
+    if (!MONEY.test(h.prod) && !QUANTITY.test(h.prod) && !MONEY.test(body.slice(Math.max(0, body.lastIndexOf('\n', h.pos)), h.pos))) continue;
+    add('int32-overflow', 'warn', 'Total wraps around above 2,147,483,647', `${short(h.expr, 50)} keeps only 32 bits${h.via ? ` (${h.via}() is n | 0)` : ''}: a product above ${WRAP_AT.toLocaleString('en-US')} wraps to a small or negative number. For example 5000 × 500000 = 2,500,000,000 becomes -1,794,967,296, so a huge order costs less than nothing. Use Math.trunc / Math.round (numbers are exact up to 2^53), check Number.isSafeInteger(total), or use BigInt for money.`, h.pos);
+  }
+}
+
+// new Date(`${event.sales_end}T23:59:59`): no zone, so it is read in the server's time zone
+function localDate(u, m, add, ctx) {
+  const body = m.body || '';
+  if (u.lang !== 'js' && u.lang !== 'ts') return;
+  const facts = ctx.facts || {};
+  let x;
+  const re = /\bnew\s+Date\s*\(\s*(`[^`]*`|[^()\n]*?\+\s*['"][^'"]*['"][^()\n]*?|['"][^'"]*['"]\s*\+[^()\n]*?)\s*\)|\bDate\.parse\s*\(\s*(`[^`]*`)\s*\)/g;
+  while ((x = re.exec(body))) {
+    const arg = x[1] || x[2];
+    if (!/T\s*\d{2}:\d{2}|T\$\{|['"`]T['"`]|\s\d{2}:\d{2}(:\d{2})?/.test(arg)) continue;          // has a time of day
+    if (/Z['"`]|Z\s*$|[+-]\d{2}:?\d{2}['"`]|\$\{[^}]*(?:offset|zone|tz)[^}]*\}\s*[`'"]?$/i.test(arg)) continue;   // has a zone or offset
+    const obj = /\$\{\s*([\w$]+)\./.exec(arg) || /([\w$]+)\.[\w$]+\s*\+/.exec(arg);
+    const helper = facts.zoneHelpers && facts.zoneHelpers.size ? Array.from(facts.zoneHelpers).sort((p, q) => /utc/i.test(q) - /utc/i.test(p))[0] : null;
+    add('date-without-zone', facts.tzField ? 'warn' : 'info', 'Date and time read without a time zone', `${short(x[0], 60)} has no time zone, so JavaScript reads it in the time zone of the server, not ${obj ? `the one of ${obj[1]}` : 'the one the date was meant in'}.${facts.tzField ? ` This project stores a time zone per record${obj ? ` (${obj[1]}.timezone)` : ''}: with the server on UTC, a deadline in Los Angeles closes 8 hours early, one in Belgrade 1 hour late.` : ''} Convert from the record's own time zone${helper ? ` (this project already has ${helper}())` : ''}, or store the instant in UTC.`, x.index);
+  }
+}
+
+// for (code of codes) total = applyDiscount(total, …) where codes come from the request and may repeat
+function stacking(u, m, tree, add, ctx) {
+  const body = m.body || '';
+  logic.walk(tree, nd => {
+    if (nd.t !== 'loop') return;
+    const h = /^(?:(?:const|let|var)\s+)?([\w$]+)\s+(?:of|in)\s+([\w$.]+)\s*$/.exec((nd.head || '').trim());
+    if (!h) return;
+    const coll = h[2], item = h[1];
+    const as = new RegExp(`(?:^|\\n)[ \\t]*(?:(?:const|let|var)\\s+)?${esc(coll)}\\s*=(?!=)\\s*([^\\n;]*)`).exec(body.slice(0, nd.start));
+    if (!as) return;
+    const rhs = as[1];
+    const call = /^\s*(?:await\s+)?([\w$]+)\s*\(/.exec(rhs);
+    const helperBody = call && ctx.fnBody ? ctx.fnBody(call[1]) : '';
+    if (!INPUT_SRC.test(rhs) && !/\b(req|request)\b/.test(rhs)) return;
+    if (/new\s+Set|\bset\s*\(|uniq|distinct|dedup|unique|\.has\s*\(/i.test(rhs + helperBody)) return;
+    const inner = body.slice(nd.headEnd || nd.start, nd.end);
+    if (/\.has\s*\(|\bnot\s+in\b|\bin\s+seen\b|includes\s*\(/.test(inner)) return;
+    const red = new RegExp(`\\b([\\w$]+)\\s*(?:=\\s*[\\w$.]*\\s*\\(\\s*\\1\\b|=\\s*\\1\\s*[-*]|-=|\\*=)`).exec(inner);
+    if (!red || !MONEY.test(red[1])) return;
+    add('discount-stacking', 'warn', 'Discount codes can be repeated and stacked', `The loop takes a discount off ${red[1]} once for every ${item} in ${coll}, which comes from the request (${short(rhs, 40)}) and is not de-duplicated. Sending the same code several times (A,A,A,A,A) applies it again each time, and different codes compound, so the price can drop close to zero. Remove duplicates (new Set(${coll})), and decide whether codes may stack at all (usually one per order, or a cap on the total discount).`, nd.start);
+  });
+}
+
 // callers of each method, for messages such as "used by bookings.create() at line 47"
 function makeCallers(units) {
   const map = new Map();
@@ -511,4 +663,4 @@ function serialize(tree, placed, m, line) {
 
 function short(s, n) { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 
-module.exports = { analyzeMethod, makeEffectsOf, makeCallers, isTransactional };
+module.exports = { analyzeMethod, makeEffectsOf, makeCallers, makeFacts, summarize, isTransactional };

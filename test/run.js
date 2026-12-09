@@ -310,6 +310,53 @@ test('business-logic rules: rounding, day counts, races, lower bounds, seed code
   assert.ok(!m.findings.some(f => f.file === 'db.py'), 'seed code is not flagged');
 });
 
+test('business-logic rules (JS): state bypass, 32-bit totals, zone-less dates, stacked codes, cross-file helpers', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-logic-js-'));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'shop', dependencies: { express: '4' } }));
+  fs.mkdirSync(path.join(dir, 'lib'));
+  fs.writeFileSync(path.join(dir, 'lib', 'util.js'), [
+    'const toInt = (n) => n | 0;',
+    'function parseCount(value) {', '  const n = Number(value);', '  return Number.isSafeInteger(n) && n > 0 ? n : null;', '}',
+    'function parseLoose(value) {', '  return Number(value);', '}',
+    'function salesOpen(event, now = new Date()) {', '  return now <= new Date(`${event.sales_end}T23:59:59`);', '}',
+    'function salesOpenUtc(event, now = new Date()) {', '  return now <= new Date(`${event.sales_end}T23:59:59Z`);', '}',
+    'function codesOf(raw) {', "  return String(raw || '').split(',');", '}',
+    'function uniqueCodesOf(raw) {', "  return Array.from(new Set(String(raw || '').split(',')));", '}',
+    'module.exports = { toInt, parseCount, parseLoose, salesOpen, salesOpenUtc, codesOf, uniqueCodesOf };', ''].join('\n'));
+  fs.writeFileSync(path.join(dir, 'app.js'), [
+    "const express = require('express');", "const { db } = require('./db');",
+    "const { toInt, parseCount, parseLoose, codesOf, uniqueCodesOf } = require('./lib/util');",
+    'const app = express();', 'const timezone = "UTC";',
+    "app.post('/buy', (req, res) => {",
+    '  const qty = parseCount(req.body.qty);', "  if (!qty) return res.status(400).end();", '  if (qty > 10) return res.status(400).end();',
+    '  let total = toInt(req.body.price_cents * qty);',
+    '  const codes = codesOf(req.body.promo);', '  for (const code of codes) {', '    total = applyPercent(total, 10);', '  }',
+    '  res.json({ total });', '});',
+    "app.post('/buy2', (req, res) => {",
+    '  const qty = parseLoose(req.body.qty);', '  if (qty > 10) return res.status(400).end();',
+    '  let total = Math.round(req.body.price_cents * qty);',
+    '  const codes = uniqueCodesOf(req.body.promo);', '  for (const code of codes) {', '    total = applyPercent(total, 10);', '  }',
+    '  res.json({ total });', '});',
+    "app.post('/tickets/:id/checkin', (req, res) => {",
+    "  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(req.params.id);",
+    "  if (!ticket) return res.status(404).end();",
+    "  if (ticket.status === 'checked_in') return res.status(409).end();",
+    "  db.prepare(\"UPDATE tickets SET status = 'checked_in' WHERE id = ?\").run(ticket.id);", '  res.end();', '});',
+    "app.post('/tickets/:id/refund', (req, res) => {",
+    "  const ticket = db.prepare('SELECT * FROM tickets WHERE id = ?').get(req.params.id);",
+    "  if (!ticket) return res.status(404).end();",
+    "  if (ticket.status !== 'paid') return res.status(409).end();",
+    "  db.prepare(\"UPDATE tickets SET status = 'refunded' WHERE id = ?\").run(ticket.id);", '  res.end();', '});',
+    'module.exports = app;', ''].join('\n'));
+  const m = analyzer.analyze(dir);
+  const got = rule => m.findings.filter(f => f.rule === rule).map(f => `${f.file}:${f.line}`);
+  assert.deepEqual(got('state-bypass'), ['app.js:31'], 'check-in lets refunded tickets through; refund only accepts paid ones');
+  assert.deepEqual(got('int32-overflow'), ['app.js:10']);
+  assert.deepEqual(got('date-without-zone'), ['lib/util.js:10']);
+  assert.deepEqual(got('discount-stacking'), ['app.js:12']);
+  assert.deepEqual(got('missing-lower-bound'), ['app.js:19'], 'parseCount() returns only positive numbers; parseLoose() does not');
+});
+
 test('findings report is a valid PDF with explanations and code', async () => {
   const { buildFindingsPdf } = require('../src/report');
   const m = analyzer.analyzeParent(FIX, {});

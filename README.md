@@ -132,6 +132,9 @@ On that tree it looks for likely bugs:
 | Money truncated instead of rounded | warning | `int(amount * 100)`, `Math.floor(x * 100)`, `(long)(x * 100)`: 19.99 becomes 1998 cents. |
 | Day count leaves out the last day | warning / note | `(end - start).days`, `ChronoUnit.DAYS.between`, `differenceInDays` used as a count of billable days, with no `+ 1`: a same-day range counts 0. Names with "night" are left alone. |
 | Check-then-write race on a balance | warning | A row is read with `SELECT`, checked, and the read value is written back with `UPDATE … SET col = ?`. Concurrent requests both pass the check (CWE-362). Skipped with `FOR UPDATE` / `select_for_update`. |
+| Total wraps around above 2,147,483,647 | warning | JavaScript `x \| 0`, `x >> 0`, `~~x`, or a helper such as `toInt = n => n \| 0`, applied to a price × quantity (CWE-190). |
+| Date and time read without a time zone | warning / note | `new Date(\`${d}T23:59:59\`)` without `Z` or an offset is read in the server's zone; a warning when the project stores a time zone per record. |
+| Discount codes can be repeated and stacked | warning | A loop over codes from the request takes a discount off a total each time, and the list is not de-duplicated (CWE-837). |
 
 A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it. It reports:
 
@@ -139,6 +142,9 @@ A small built-in **condition solver** (SMT style, no dependencies) checks every 
 - **Else branch can never run** and **check is always true**.
 - **Value can go negative**: a stock, balance, quantity or similar field reduced by an amount without a guard that keeps it at or above zero.
 - **Input has no lower bound**: a quantity or amount read from the request is checked from above (`qty > stock`) or used in a price, but a negative value still passes every check (CWE-840). Module constants (`MAX_TOPUP = 50000`) and Python chained comparisons (`MIN <= x <= MAX`) are understood.
+- **State check lets a finished record through**: `UPDATE … SET status = 'checked_in'` after checks that only rule out some states; the solver finds a final state (refunded, cancelled, …) known elsewhere in the project that still gets through (CWE-841).
+
+The solver follows calls into helpers in other files: a value from `parsePositiveInt(req.body.qty)` counts as positive when every return of that helper is proved positive or empty.
 
 Seed, demo, fixture and migration code is not checked for loops or negative values.
 

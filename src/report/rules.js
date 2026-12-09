@@ -100,5 +100,25 @@ module.exports = {
     name: 'Input has no lower bound', cwe: 'CWE-840: Business Logic Errors / CWE-20: Improper Input Validation',
     why: 'A quantity or amount comes from the request and is checked from above (quantity > stock) or used in a calculation, but nothing rejects zero or negative values. The condition solver found a path on which a negative value reaches the end of the checks. A negative quantity makes the total negative: the customer is paid instead of charged.',
     fix: 'Validate the full range where the input is read: reject quantity < 1 (or amount <= 0) before using it. Validation libraries (pydantic conint(ge=1), Bean Validation @Min(1), zod .positive()) make this hard to forget.'
+  },
+  'state-bypass': {
+    name: 'State check lets a finished record through', cwe: 'CWE-841: Improper Enforcement of Behavioral Workflow',
+    why: 'The code moves a record to a new state (for example a ticket to checked_in) after checks that only rule out some states, a deny-list. Records in other final states, such as refunded or cancelled, pass those checks too. A refunded ticket can then still be used at the door, a cancelled order can still be shipped. The solver found a state that reaches the update.',
+    fix: 'Check for the states the transition is allowed from (an allow-list: status === "paid"), not for the ones it is not. Put the condition in the UPDATE itself (... WHERE id = ? AND status = \'paid\') and check the affected row count, so two requests cannot both pass.'
+  },
+  'int32-overflow': {
+    name: 'Total wraps around above 2,147,483,647', cwe: 'CWE-190: Integer Overflow or Wraparound',
+    why: 'In JavaScript, x | 0, x >> 0 and ~~x convert a number to a 32-bit integer. Any value above 2,147,483,647 wraps around to a small or negative number. Used on a price times a quantity, a large order gets a tiny or negative total, and the buyer can be credited instead of charged.',
+    fix: 'Do not use bitwise operators to round. Use Math.round or Math.trunc (numbers are exact up to 2^53), reject totals that are not Number.isSafeInteger, cap the quantity, or use BigInt for money.'
+  },
+  'date-without-zone': {
+    name: 'Date and time read without a time zone', cwe: 'CWE-682: Incorrect Calculation',
+    why: 'A date-time string such as "2026-05-01T23:59:59" without Z or an offset is read in the time zone of the server, not in the time zone the date was meant in. When records carry their own time zone, deadlines such as the end of ticket sales open or close hours too early or too late, and the result changes when the server moves.',
+    fix: 'Convert local times with the record\'s own time zone (a helper such as zonedLocalToUtc, Temporal, Luxon or date-fns-tz), or store deadlines as UTC instants and compare instants only.'
+  },
+  'discount-stacking': {
+    name: 'Discount codes can be repeated and stacked', cwe: 'CWE-837: Improper Enforcement of a Single, Unique Action',
+    why: 'A discount is applied once for every code in a list that comes from the request, and the list is not de-duplicated. The same code can be sent several times and is applied again each time; different codes compound. Per-code usage limits do not help when the limit is checked before the use is counted, or is higher than the number of copies.',
+    fix: 'Remove duplicates before the loop (new Set), decide whether codes may stack at all (often one code per order), and cap the total discount. Count each use atomically (UPDATE ... SET uses = uses + 1 WHERE code = ? AND uses < max_uses).'
   }
 };

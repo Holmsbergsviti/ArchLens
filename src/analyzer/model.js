@@ -408,7 +408,22 @@ function runChecks(svc, units, ctx) {
     if (!memo.has(key)) memo.set(key, RESILIENT.test(u.fileText || u.text || ''));
     return memo.get(key);
   };
-  const cctx = { fx, resilient, callers: checks.makeCallers(units), stats: { conditions: 0 } };
+  const cctx = { fx, resilient, callers: checks.makeCallers(units), facts: checks.makeFacts(units), stats: { conditions: 0 } };
+  // helpers by name, for following a call into another file (one definition only: no guessing)
+  const fnByName = new Map();
+  for (const u of units) for (const m of u.methods || []) if (m.body && !m.isCtor) { if (!fnByName.has(m.name)) fnByName.set(m.name, []); fnByName.get(m.name).push({ u, m }); }
+  const one = name => { const l = fnByName.get(name) || []; return l.length === 1 ? l[0] : null; };
+  const sums = new Map();
+  cctx.summary = name => {
+    if (sums.has(name)) return sums.get(name);
+    sums.set(name, null);
+    const f = one(name);
+    let r = null;
+    try { r = f ? checks.summarize(f.u, f.m, cctx) : null; } catch (e) { r = null; }
+    sums.set(name, r);
+    return r;
+  };
+  cctx.fnBody = name => { const f = one(name); return f ? f.m.body : ''; };
   let methods = 0;
   const t0 = Date.now();
   for (const u of units) {

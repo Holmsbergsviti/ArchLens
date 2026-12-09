@@ -167,7 +167,7 @@ function parse(file, text, ctx) {
   const addFn = (name, nameIdx, a, b, paramsText, extra = {}) => {
     if (inClass(nameIdx) && !extra.force) return null;
     const meth = {
-      name, line: lineOf(p, nameIdx), endLine: lineOf(p, Math.max(a, b - 1)), annotations: [], params: braces.parseParams(paramsText || '', lang),
+      name, line: lineOf(p, nameIdx), endLine: lineOf(p, Math.max(a, b)), annotations: [], params: braces.parseParams(paramsText || '', lang),
       bodyStart: a, bodyEnd: b, body: src.slice(a, b), signature: src.slice(nameIdx, a).replace(/\s+/g, ' ').replace(/[{]\s*$/, '').trim().slice(0, 160),
       doc: firstSentence(docBefore(p, nameIdx - 30 > 0 ? src.lastIndexOf('\n', nameIdx) + 1 : 0)), entries: [], ...extra
     };
