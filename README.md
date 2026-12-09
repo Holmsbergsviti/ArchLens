@@ -96,7 +96,7 @@ Open several services at once, or a parent folder, to see them as one system:
 
 ## GitHub repositories
 
-**Open folder › GitHub** lets you sign in and scan repositories straight from GitHub, private ones included, without cloning them:
+**GitHub** in the top bar (or *Open folder › GitHub*) lets you sign in and scan repositories straight from GitHub, private ones included, without cloning them:
 
 1. Sign in in one of three ways:
    - **Sign in with GitHub** (device flow): ArchLens shows a short code, you approve it on github.com. It needs the Client ID of a GitHub OAuth App, which you create once: [New OAuth App](https://github.com/settings/applications/new), any homepage and callback URL (for example `http://127.0.0.1:4173`), tick **Enable Device Flow**, and paste the Client ID into ArchLens. No client secret is needed. You can also set it with `ARCHLENS_GITHUB_CLIENT_ID`.
@@ -159,7 +159,7 @@ In the viewer, red and amber badges on the map count errors and warnings (`B` hi
 
 The fixtures contain one example of each rule.
 
-**PDF report.** *Export → PDF report (findings)*, or *Download PDF report* in the details panel, saves a report you can hand to someone: a summary with counts per severity and rule, a linked list of every finding, then one section per rule that explains why it matters and how to fix it (with its CWE reference), followed by each finding with its location, message and the code around it. The PDF has bookmarks and clickable links. From the command line: `archlens ./svc --pdf report.pdf` (add `--check warn` to leave out notes).
+**PDF report.** *Export → PDF report*, or *Download PDF report* in the details panel, saves a report you can hand to someone: a summary with counts per severity and rule, a linked list of every finding, then one section per rule that explains why it matters and how to fix it (with its CWE reference), followed by each finding with its location, message and the code around it. The PDF has bookmarks and clickable links. From the command line: `archlens ./svc --pdf report.pdf` (add `--check warn` to leave out notes).
 
 ![Logic tree with a dead branch](docs/screenshots/43-solver-dead-branch.png)
 
@@ -194,6 +194,7 @@ The fixtures contain one example of each rule.
 - **Details panel**:
   - Description, role, methods with clickable line numbers, incoming and outgoing links, related flows and a source link.
   - The title and the ◎ button centre the map on the selection.
+- **Finding features**: the top bar groups the map options under *View* (levels) and *Show* (calls, unused, labels, bug badges), and has a findings button that opens the Findings list, plus Export, GitHub and Open folder. A *Play a flow* button sits at the top of the map, and the details panel starts with a *Getting started* card (dismiss it with ×, bring it back from Help). On narrow windows the labels shrink to icons and the legend starts collapsed.
 - **Flow player**:
   - Play, pause, previous, next and stop, with «Step k / N».
   - The current step is bright and glows. Earlier steps stay as a dimmed trail, and the camera follows each step.
@@ -201,7 +202,7 @@ The fixtures contain one example of each rule.
 - **Open in IDE**: line numbers open the file in a running IntelliJ IDEA, inside the open project that contains it. Otherwise VS Code opens it (`code -g`), otherwise the default app.
 - **Full screen** (Z): hides the chrome. The details panel floats half-transparent.
 - **Help** (?): a normal dialog, or a nearly transparent click-through overlay.
-- **Export**: a self-contained HTML viewer, an SVG of the current view, or the JSON model.
+- **Export**: a PDF report of the findings, a self-contained HTML viewer, an SVG of the current view, or the JSON model.
 - **Progress**: while a folder is analysed, a progress bar shows the current step, the file being read, the elapsed time and a Cancel button (Esc also cancels). If nothing moves for 15 seconds it says which file it is stuck on. On a Mac, projects in iCloud Drive (Documents, Desktop) can be slow when their files are only in the cloud. Whole drives and the home folder are refused, and very large folders stop after 40,000 folders or 25,000 source files with a warning.
 
 ![Flow player](docs/screenshots/16-express-flow-step1.png)

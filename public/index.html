@@ -19,31 +19,50 @@
       <div id="model-name" class="model-name">No project loaded</div>
       <div id="model-stack" class="model-stack"></div>
     </div>
-    <div class="levels" role="group" aria-label="Level">
-      <button class="level" data-level="1" title="Landscape (1)"><b>1</b> Landscape</button>
-      <button class="level" data-level="2" title="Components (2)"><b>2</b> Components</button>
-      <button class="level" data-level="3" title="Details (3)"><b>3</b> Details</button>
-    </div>
-    <div class="toggles" role="group" aria-label="Toggles">
-      <button class="toggle" data-toggle="calls" title="Show internal calls (C)">Calls</button>
-      <button class="toggle" data-toggle="unused" title="Show unused components (D)">Unused</button>
-      <button class="toggle" data-toggle="labels" title="Show edge labels (L)">Labels</button>
-      <button class="toggle" data-toggle="findings" title="Show error and warning badges from the logic checks (B)">Bugs</button>
-    </div>
-    <div class="spacer"></div>
-    <div class="menu-wrap">
-      <button id="btn-export" class="hbtn" title="Export">Export ▾</button>
-      <div id="export-menu" class="menu hidden">
-        <button data-export="pdf">PDF report (findings)</button>
-        <button data-export="html">HTML (offline viewer)</button>
-        <button data-export="svg">SVG (current view)</button>
-        <button data-export="json">JSON (model)</button>
+    <div class="hgroup" role="group" aria-label="Detail level">
+      <span class="hcap">View</span>
+      <div class="levels">
+        <button class="level" data-level="1" title="Landscape: services and what connects them (1)"><b>1</b><span class="lv-name">Landscape</span></button>
+        <button class="level" data-level="2" title="Components: every component (2)"><b>2</b><span class="lv-name">Components</span></button>
+        <button class="level" data-level="3" title="Details: module groups and summaries (3)"><b>3</b><span class="lv-name">Details</span></button>
       </div>
     </div>
-    <button id="btn-reanalyse" class="hbtn icon" title="Re-analyse (R)">⟳</button>
-    <button id="btn-open" class="hbtn" title="Open folder (O)">Open folder</button>
-    <button id="btn-fullscreen" class="hbtn icon" title="Full screen (Z)">⛶</button>
-    <button id="btn-help" class="hbtn icon" title="Help (?)">?</button>
+    <div class="hgroup" role="group" aria-label="Show on the map">
+      <span class="hcap">Show</span>
+      <div class="toggles">
+        <button class="toggle" data-toggle="calls" title="Show internal calls between components (C)">Calls</button>
+        <button class="toggle" data-toggle="unused" title="Show unused components (D)">Unused</button>
+        <button class="toggle" data-toggle="labels" title="Show labels on the arrows (L)">Labels</button>
+        <button class="toggle" data-toggle="findings" title="Show red and amber bug badges on the boxes (B)">Bugs</button>
+      </div>
+    </div>
+    <div class="spacer"></div>
+    <button id="btn-findings" class="hbtn findings-btn hidden" title="Likely bugs found by the logic checks: open the Findings list"></button>
+    <div class="menu-wrap">
+      <button id="btn-export" class="hbtn" title="Download a PDF report, an offline HTML viewer, an SVG or the JSON model" aria-haspopup="menu">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0L4.8 6.8M8 10l3.2-3.2M3 13h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="hl">Export</span><span class="caret">▾</span>
+      </button>
+      <div id="export-menu" class="menu hidden" role="menu">
+        <button data-export="pdf" role="menuitem"><b>PDF report</b><small>All findings, ready to share or print</small></button>
+        <button data-export="html" role="menuitem"><b>HTML viewer</b><small>This map as one file that works offline</small></button>
+        <button data-export="svg" role="menuitem"><b>SVG image</b><small>The current view as a picture</small></button>
+        <button data-export="json" role="menuitem"><b>JSON model</b><small>Raw analysis data for scripts</small></button>
+      </div>
+    </div>
+    <div class="hsep"></div>
+    <button id="btn-github" class="hbtn" title="Sign in to GitHub and scan one of your repositories">
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="hl">GitHub</span>
+    </button>
+    <button id="btn-open" class="hbtn" title="Open a folder on this computer, or several services as one system (O)">
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.2c0-.7.5-1.2 1.2-1.2h3l1.5 1.6H13c.7 0 1.2.5 1.2 1.2v6.2c0 .7-.5 1.2-1.2 1.2H3c-.7 0-1.2-.5-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span class="hl">Open folder</span>
+    </button>
+    <button id="btn-reanalyse" class="hbtn icon" title="Re-analyse the current project (R)" aria-label="Re-analyse">
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8M13 2v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="btn-fullscreen" class="hbtn icon" title="Full screen: hide the side panels (Z)" aria-label="Full screen">
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button id="btn-help" class="hbtn icon" title="Help and keyboard shortcuts (?)" aria-label="Help">?</button>
   </header>
 
   <aside id="sidebar" class="sidebar">
@@ -72,9 +91,10 @@
     <div id="empty" class="empty hidden">
       <div class="empty-card">
         <h2>Map a codebase</h2>
-        <p>Pick a project folder (or several services), or a GitHub repository, and ArchLens draws its architecture: entry points, components, data stores, queues and the flows between them.</p>
-        <button id="btn-empty-open" class="primary">Open folder</button>
-        <button id="btn-empty-github">Scan a GitHub repo</button>
+        <p>Pick a project folder (or several services), or a GitHub repository, and ArchLens draws its architecture: entry points, components, data stores, queues and the flows between them. It also checks the code for likely bugs.</p>
+        <div class="empty-actions"><button id="btn-empty-open" class="primary">Open folder</button>
+        <button id="btn-empty-github">Scan a GitHub repo</button></div>
+        <p class="empty-hint">Press <kbd>?</kbd> at any time for help and keyboard shortcuts.</p>
       </div>
     </div>
     <div id="loading" class="loading hidden">
@@ -96,15 +116,19 @@
       <span id="pl-status" class="pl-status">Step 0 / 0</span>
       <span id="pl-text" class="pl-text"></span>
     </div>
-    <div class="zoom-ctl">
-      <button id="z-in" title="Zoom in (+)">+</button>
-      <button id="z-out" title="Zoom out (−)">−</button>
-      <button id="z-fit" title="Fit (F)">⤢</button>
+    <button id="btn-play-hint" class="play-hint hidden" title="Animate a request step by step through the map (] then Space)"><span class="pi">▶</span><span class="hl">Play a flow</span></button>
+    <div class="zoom-ctl" role="group" aria-label="Zoom">
+      <button id="z-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+      <button id="z-fit" title="Fit the whole map (F)" aria-label="Fit">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button id="z-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
     </div>
     <div id="minimap" class="minimap">
       <svg id="minimap-svg" xmlns="http://www.w3.org/2000/svg"><use id="minimap-use" href="#scene"></use><rect id="minimap-view" class="minimap-view"></rect></svg>
     </div>
     <div id="breadcrumb" class="breadcrumb hidden"></div>
+    <button id="btn-exit-fs" class="exit-fs" title="Show the side panels again (Z or Esc)">Exit full screen</button>
   </main>
 
   <aside id="details" class="details">
