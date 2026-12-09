@@ -246,6 +246,8 @@ with `frame-ancestors 'self'` so no other site can frame it.
 | host → viewer | `{type: 'archlens:select', node}` to select and centre a node (`svc:<id>` for a service) |
 | viewer → host | `{type: 'archlens:open', service, file, line}` when a line number is clicked |
 | viewer → host | `{type: 'archlens:selected', node}` when the selection changes (`null` when cleared) |
+| viewer → host | `{type: 'archlens:fullscreen', on}` when the full-screen button (or `Z`) is pressed; the host takes the frame to real full screen |
+| host → viewer | `{type: 'archlens:fullscreen', on}` when the host leaves (or enters) full screen, so the button stays in step |
 
 The node findings are rebuilt from the flat `model.findings`, so a host can add
 or drop findings by editing that one list. A finding with `kind: 'security'`
