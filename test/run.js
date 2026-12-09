@@ -608,3 +608,45 @@ test('solver: a call is asked again after work that may change its answer', () =
   const mj = analyzer.analyze(js);
   assert.ok(!mj.findings.some(f => f.rule === 'dead-branch'), 'JS: awaited re-check is not dead');
 });
+
+test('write-in-loop: SQLAlchemy session unit of work and its transaction', () => {
+  const py = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-uow-'));
+  fs.writeFileSync(path.join(py, 'requirements.txt'), 'fastapi\nsqlalchemy\n');
+  fs.writeFileSync(path.join(py, 'invite_service.py'), [
+    'from sqlalchemy import select, update', 'from sqlalchemy.ext.asyncio import AsyncSession', '',
+    'async def replace_invites(db: AsyncSession, email):', '    rows = await db.execute(select(Invite).where(Invite.email == email))',
+    '    for old in rows.scalars():', '        await db.delete(old)', '    db.add(Invite(email=email))', '    await db.flush()', '',
+    'async def _revoke(db: AsyncSession, key):', '    await db.execute(update(Key).where(Key.id == key.id).values(revoked=True))', '',
+    'async def revoke_all(db: AsyncSession, keys):', '    for key in keys:', '        await _revoke(db, key)', '',
+    'async def record(db: AsyncSession, n):', '    db.add(Usage(n=n))', '',
+    'async def record_all(db: AsyncSession, usage):', '    for u in usage:', '        await record(db=db, n=u)', '',
+    'async def commit_each(db: AsyncSession, items):', '    for it in items:', '        await db.execute(update(Key).values(x=it))', '        await db.commit()', ''].join('\n'));
+  const m = analyzer.analyze(py);
+  const got = Object.fromEntries(m.findings.filter(f => f.rule === 'write-in-loop').map(f => [f.method, f.severity]));
+  assert.ok(!('replace_invites' in got), 'session.delete in a loop is staged, not a round trip');
+  assert.ok(!('record_all' in got), 'session.add through a helper is staged too');
+  assert.equal(got.revoke_all, 'info', 'UPDATE per item runs inside the session transaction');
+  assert.equal(got.commit_each, 'warn', 'a commit per item has no transaction around the loop');
+});
+
+test('externals: runtime URLs and local names are not services', () => {
+  const py = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-ext-'));
+  fs.writeFileSync(path.join(py, 'requirements.txt'), 'fastapi\nhttpx\n');
+  fs.writeFileSync(path.join(py, 'probe_service.py'), [
+    'import httpx', '', 'async def check(fetch, base):', '    """Calls `requests.get(url, timeout=5)` on each path."""', '    return await fetch(base + "/")', '',
+    'async def run(url):', '    async def fetch(url: str):', '        return url', '    return await fetch(url)', '',
+    'client = httpx.AsyncClient()', '',
+    'async def send(method, url):', '    return await client.request(method, url)', '',
+    'async def osv(q):', '    return await client.post("https://api.osv.dev/v1/query", json=q)', ''].join('\n'));
+  fs.mkdirSync(path.join(py, 'fixtures'));
+  fs.writeFileSync(path.join(py, 'fixtures', 'sample.py'), 'import requests\ndef go():\n    return requests.get("https://fixture.example.com/x")\n');
+  const m = analyzer.analyze(py);
+  const names = m.nodes.filter(n => n.category === 'external' && n.kind === 'external').map(n => n.name).sort();
+  assert.deepEqual(names, ['api.osv.dev', 'external-api']);
+  const r = require('../src/analyzer/resolve');
+  assert.equal(r.externalName('{base}/x'), null);
+  assert.equal(r.externalName('{args["url"]}'), null);
+  assert.equal(r.externalName('{paymentUrl}/charge'), 'payment');
+  assert.equal(r.externalName('{BILLING_API}/x'), 'billing-api');
+  assert.equal(r.externalName('${PAYMENT_SERVICE_URL}/x'), 'payment-service');
+});

@@ -33,7 +33,14 @@ const TX_BODY =/\bBeginTransaction(Async)?\b|\bTransactionScope\b|\$transaction\
 function isTransactional(u, m) {
   const anns = [].concat(m.annotations || [], u.annotations || []).map(a => a.name);
   if (anns.some(a => /^(Transactional|TransactionAttribute|transaction\.atomic|atomic)$/.test(a))) return true;
-  return TX_BODY.test(m.body || '');
+  return TX_BODY.test(m.body || '') || ormSessionTx(u, m);
+}
+// A SQLAlchemy Session (sync or async) begins a transaction on first use and
+// holds it until commit: every statement a method runs through a session it
+// was handed is in one transaction, unless the method commits on its own.
+function ormSessionTx(u, m) {
+  if (u.lang !== 'python') return false;
+  return (m.params || []).some(p => /^(Async)?Session$/.test(String(p.type || '').split('.').pop()));
 }
 function afterCommitAware(u, m) {
   const anns = [].concat(m.annotations || []).map(a => a.name);
@@ -58,7 +65,7 @@ function makeEffectsOf(units) {
   function effectsOfEvent(u, ev, depth = 0, seen = new Set()) {
     if (ev.kind === 'effect') {
       const text = ev.type === 'http' || ev.type === 'rpc' ? `${ev.ext.verb} ${ev.ext.path}` : (ev.text || ev.type);
-      return [{ type: ev.type, write: ev.type === 'sql' ? WRITE_SQL.test(text) : ev.type !== 'http' || ev.ext.verb !== 'GET', text, direct: depth <= 1 }];
+      return [{ type: ev.type, write: ev.type === 'sql' ? WRITE_SQL.test(text) : ev.type !== 'http' || ev.ext.verb !== 'GET', text, direct: depth <= 1, ...(ev.queued ? { queued: true } : {}) }];
     }
     if (ev.kind === 'celery') return [{ type: 'msg', write: true, text: `enqueue ${ev.task}`, direct: depth <= 1 }];
     let t = null, meth = null;
@@ -104,10 +111,13 @@ function analyzeMethod(u, m, ctx) {
     if (scratch) break;
     const loop = e.path.find(nd => nd.t === 'loop' && e.ev.pos >= (nd.bodyStart != null ? nd.bodyStart : nd.headEnd) && !POLLING.test(nd.head || ''));
     if (!loop) continue;
-    const sqlW = e.fx.find(f => f.type === 'sql' && f.write), sqlR = e.fx.find(f => f.type === 'sql' && !f.write);
+    // Staged session changes (session.add/delete) cost no round trip in the loop.
+    const sqlW = e.fx.find(f => f.type === 'sql' && f.write && !f.queued), sqlR = e.fx.find(f => f.type === 'sql' && !f.write);
+    // A commit inside the loop ends the session's transaction on every pass.
+    const commitsInLoop = /\.commit\s*\(/.test((m.body || '').slice(loop.start, loop.end));
     const http = e.fx.find(f => f.type === 'http' || f.type === 'rpc');
     const msg = e.fx.find(f => f.type === 'msg');
-    if (sqlW && txLoop) add('write-in-loop', 'info', 'Database write inside a loop', `${sqlW.via || sqlW.text} runs once per item of “${short(loop.head, 50)}”. The method runs in a transaction, so a failure rolls everything back; the cost is one round trip per item. Fine for short lists; batch it if the list can be long.`, e.ev.pos);
+    if (sqlW && txLoop && !(commitsInLoop && ormSessionTx(u, m))) add('write-in-loop', 'info', 'Database write inside a loop', `${sqlW.via || sqlW.text} runs once per item of “${short(loop.head, 50)}”. The method runs in a transaction, so a failure rolls everything back; the cost is one round trip per item. Fine for short lists; batch it if the list can be long.`, e.ev.pos);
     else if (sqlW) add('write-in-loop', 'warn', 'Database write inside a loop', `${sqlW.via || sqlW.text} runs once per item of “${short(loop.head, 50)}”, with no transaction around it. Each pass is a round trip, and a failure halfway leaves part of the data saved. Wrap it in a transaction, or collect the items and save them in one batch.`, e.ev.pos);
     else if (sqlR) add('query-in-loop', 'info', 'Query inside a loop (N+1)', `${sqlR.via || sqlR.text} runs once per item of “${short(loop.head, 50)}”. Load the data for all items with one query.`, e.ev.pos);
     if (http) add('remote-call-in-loop', 'info', 'Remote call inside a loop', `${http.via || http.text} is called once per item of “${short(loop.head, 50)}”. Slow and fragile for long lists: batch it or call it in parallel with a limit.`, e.ev.pos);

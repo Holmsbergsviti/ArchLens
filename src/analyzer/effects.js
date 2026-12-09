@@ -31,6 +31,9 @@ const INIT_PATTERNS = [
   [/Stub\(|\.newBlockingStub\(|\.newStub\(|\.newFutureStub\(/, 'grpc']
 ];
 
+// ORM session calls that only stage a change (SQLAlchemy unit of work).
+const UOW_METHODS = /^(add|add_all|delete|merge|expunge)$/;
+
 function infraOfType(type) {
   if (!type) return null;
   for (const [re, k] of INFRA_TYPES) if (re.test(type)) return k;
@@ -135,13 +138,17 @@ function httpExt(unit, svc, url, verb, opts = {}) {
   const u = String(url || '');
   let name = externalName(u, null);
   const hostless = !name || name === 'localhost';
-  if (hostless) name = opts.clientName || clientNameOf(unit) || 'external-api';
+  // A unit named as a client of one service (PaymentClient, billing_api) names
+  // the service it calls; any other module calling a runtime URL does not.
+  if (hostless) name = opts.clientName || (CLIENT_UNIT.test(String(unit.clientId || unit.name || '')) ? clientNameOf(unit) : null) || 'external-api';
   let pathPart = u.replace(/^[a-z][\w+.-]*:\/\/[^/]+/i, '').replace(/^\$\{[^}]+\}|^\{[^}]+\}/, '');
   if (!pathPart.startsWith('/')) pathPart = pathPart ? '/' + pathPart : '';
   pathPart = pathPart.replace(/\{[^}]*\}|\$\{[^}]*\}/g, '{}').replace(/\?.*$/, '');
   const varKey = (/^\$\{([^}:]+)/.exec(u) || /^\{([^}]+)\}/.exec(u) || [])[1] || opts.key || null;
   return { kind: 'external', name, url: u, verb: verb || 'GET', path: pathPart || '/', host: (/^[a-z][\w+.-]*:\/\/(?:[^@/]*@)?([^/:?#]+)/i.exec(u) || [])[1] || null, varKey, clientName: opts.clientName || clientNameOf(unit), rpc: !!opts.rpc };
 }
+
+const CLIENT_UNIT = /(Client|Gateway|Adapter|Api|API|Proxy|Connector|_client|_api|_gateway|-client|-api)$/;
 
 function clientNameOf(unit) {
   const n = unit.clientId || unit.name;
@@ -151,6 +158,16 @@ function clientNameOf(unit) {
 
 function topicExt(broker, name, extra = {}) {
   return { kind: 'queue', broker, name: String(name || '?'), ...extra };
+}
+
+function docstringRanges(body) {
+  const out = []; const re = /("""|''')/g; let m;
+  while ((m = re.exec(body))) {
+    const end = body.indexOf(m[1], m.index + 3);
+    if (end < 0) break;
+    out.push([m.index, end + 3]); re.lastIndex = end + 3;
+  }
+  return out;
 }
 
 function firstArgs(body, openIdx) {
@@ -216,9 +233,15 @@ function methodEvents(unit, method, svc) {
   }
 
   // ---------- global patterns (no typed receiver) ----------
-  const G = (regex, fn) => { regex.lastIndex = 0; let g; while ((g = regex.exec(body))) { if (used.has(g.index) || [...used].some(u => u < g.index && g.index - u < 50 && !/[;\n]/.test(body.slice(u, g.index)))) continue; const ev = fn(g); if (ev) { push(g.index, ev); used.add(g.index); } } };
+  // Python docstrings are prose; `requests.get(url, ...)` written in one is not a call.
+  const docs = unit.lang === 'python' ? docstringRanges(body) : [];
+  const inDoc = i => docs.some(([a, b]) => i >= a && i < b);
+  const G = (regex, fn) => { regex.lastIndex = 0; let g; while ((g = regex.exec(body))) { if (inDoc(g.index)) continue; if (used.has(g.index) || [...used].some(u => u < g.index && g.index - u < 50 && !/[;\n]/.test(body.slice(u, g.index)))) continue; const ev = fn(g); if (ev) { push(g.index, ev); used.add(g.index); } } };
   // fetch / axios / requests / httpx / got
+  // fetch() is the browser/Node API; in Python, or where it is being defined
+  // (`def fetch(`, `function fetch(`), it is just a name.
   G(/(?<![\w.$])fetch\s*\(/g, g => {
+    if (unit.lang === 'python' || /\b(def|function)\s+$/.test(body.slice(Math.max(0, g.index - 12), g.index))) return null;
     const { args } = firstArgs(body, g.index + g[0].length - 1);
     const vm = args[1] && /method\s*:\s*['"`](\w+)['"`]/.exec(args[1]);
     return { kind: 'effect', type: 'http', ext: httpExt(unit, svc, evalExpr(args[0] || "''", ctx), vm ? vm[1].toUpperCase() : 'GET'), text: '' };
@@ -257,7 +280,8 @@ function methodEvents(unit, method, svc) {
     const { args } = firstArgs(body, g.index + g[0].length - 1);
     const sql = args[0] ? sqlSummary(unquote(args[0])) : null;
     if (g[1] === 'commit' || g[1] === 'flush' || g[1] === 'refresh') return null;
-    return { kind: 'effect', type: 'sql', ext: { kind: 'database' }, text: sql || `${g[1] === 'query' || g[1] === 'scalars' || /^fetch/.test(g[1]) ? 'SELECT' : g[1] === 'add' || g[1] === 'add_all' ? 'INSERT' : g[1] === 'delete' ? 'DELETE' : 'SQL'} ${args[0] && /^[A-Z]\w*$/.test(args[0]) ? args[0] : ''}`.trim() };
+    const queued = /session/.test(g[0]) && UOW_METHODS.test(g[1]);
+    return { kind: 'effect', type: 'sql', ext: { kind: 'database' }, text: sql || `${g[1] === 'query' || g[1] === 'scalars' || /^fetch/.test(g[1]) ? 'SELECT' : g[1] === 'add' || g[1] === 'add_all' ? 'INSERT' : g[1] === 'delete' ? 'DELETE' : 'SQL'} ${args[0] && /^[A-Z]\w*$/.test(args[0]) ? args[0] : ''}`.trim(), ...(queued ? { queued } : {}) };
   });
   G(/\bprisma\s*\.\s*(\w+)\s*\.\s*(\w+)\s*\(/g, g => scope.prisma && scope.prisma.infra ? null : ({ kind: 'effect', type: 'sql', ext: { kind: 'database' }, text: `${sqlVerbFromMethod(g[2])} ${g[1]}` }));
   G(/(?<![\w.$])knex\s*\(\s*['"]([\w.]+)['"]\s*\)(?:\s*\.\s*(\w+))?/g, g => ({ kind: 'effect', type: 'sql', ext: { kind: 'database' }, text: `${g[2] ? sqlVerbFromMethod(g[2]) : 'SQL'} ${g[1]}` }));
@@ -365,7 +389,16 @@ function infraEffect(r, recvName, chain, methName, body, open, ctx) {
       if (methName === 'request' || methName === 'send' || methName === 'SendAsync') {
         const hm = /HttpMethod\.(\w+)|method\s*[:=]\s*['"](\w+)['"]/.exec(body.slice(Math.max(0, open - 300), close)); verb = hm ? (hm[1] || hm[2]).toUpperCase() : 'GET';
         if (methName === 'SendAsync') { const um = /new\s+HttpRequestMessage\([^,]+,\s*([^)]+)\)/.exec(body); urlExpr = um ? um[1] : ''; }
-        if (methName === 'request') { const um = /url\s*:\s*([^,}]+)/.exec(a0 || ''); if (um) urlExpr = um[1]; }
+        if (methName === 'request') {
+          const um = /url\s*:\s*([^,}]+)/.exec(a0 || '');
+          if (um) urlExpr = um[1];
+          // request(method, url): httpx, requests, aiohttp, urllib3
+          else if (args[1] && /^(['"]\w+['"]|method|verb|http_method|httpMethod)$/.test(String(a0 || '').trim())) {
+            urlExpr = args[1];
+            const lit = /^['"](\w+)['"]$/.exec(String(a0).trim());
+            if (lit) verb = lit[1].toUpperCase();
+          }
+        }
       }
       const base = clientBase(unit, svc, r);
       const url = joinUrl(base, evalExpr(urlExpr || "''", ctx));
@@ -378,7 +411,10 @@ function infraEffect(r, recvName, chain, methName, body, open, ctx) {
       let text = sql;
       if (!text && prismaModel && !/^(query|execute)/.test(prismaModel[1])) text = `${sqlVerbFromMethod(prismaModel[2])} ${prismaModel[1]}`;
       if (!text) text = `${sqlVerbFromMethod(methName)}${/^(persist|merge|remove|find|save|insert|update|delete)$/.test(methName) && a0 && /^[A-Z]/.test(a0) ? ' ' + a0.replace(/\.class$/, '') : ''}`;
-      return ev('sql', { kind: 'database', store: /Mongo/.test(r.type || '') || /MongoClient|mongoose/.test(r.init || '') ? 'MongoDB' : null }, text);
+      // SQLAlchemy's Session queues add/delete/merge in its unit of work: no
+      // round trip until the next flush or commit.
+      const queued = unit.lang === 'python' && /^(Async)?Session$/.test(r.type || '') && UOW_METHODS.test(methName);
+      return ev('sql', { kind: 'database', store: /Mongo/.test(r.type || '') || /MongoClient|mongoose/.test(r.init || '') ? 'MongoDB' : null }, text, queued ? { queued } : {});
     }
     case 'redis': {
       if (/^(close|quit|disconnect|connect|on)$/.test(methName)) return null;
