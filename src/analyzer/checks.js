@@ -13,6 +13,19 @@ const QUANTITY = /stock|balance|quantity|qty|amount|available|inventory|credit|r
 // long-running worker loops (one pass per tick / message) are not per-item loops
 const POLLING = /^\s*(true|1)\s*$|tick|cancellation|stopping|sleep|poll|delay|running|shutdown|isAlive|!\s*\w*(stop|cancel)/i;
 // calls that only read: they do not change the object they are called on
+// marks a statement that may change what a call returns (see solve/assigned)
+const CALLS = '\u0000calls';
+const CALL_KEYWORDS = /^(if|for|while|switch|catch|return|throw|new|typeof|await|yield|super|this|function|elif|not|and|or|in|is|print|len|int|float|str|bool|abs|min|max|round|Math|Number|String|Boolean|parseInt|parseFloat)$/;
+// a term whose value comes from a call (not a getter the parser already turned into a field)
+const isCallTerm = t => /\(/.test(String(t)) || /^await/.test(String(t));
+function mutatingCall(text) {
+  const code = String(text).replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, '""');
+  const re = /(?:^|[^\w$.])([A-Za-z_$][\w$]*)\s*\(/g; let x;
+  while ((x = re.exec(code))) if (!CALL_KEYWORDS.test(x[1]) && !PURE_CALL.test(x[1])) return true;
+  const re2 = /\.([A-Za-z_]\w*)\s*\(/g;
+  while ((x = re2.exec(code))) if (!PURE_CALL.test(x[1])) return true;
+  return false;
+}
 const PURE_CALL = /^(get|is|has|can|should|contains|equals|size|length|count|to[A-Z]|as[A-Z]|find|lookup|peek|keys|values|items|startswith|endswith|format|strip|lower|upper|trim|stream|map|filter|orElse|of|valueOf|hashCode|compare|matches|debug|info|warn|warning|error|trace|log)/i;
 const SEEDISH = /seed|demo|fixture|sample_data|populate|migrat|faker|load_?data|bootstrap_?data/i;
 const TX_BODY =/\bBeginTransaction(Async)?\b|\bTransactionScope\b|\$transaction\s*\(|transaction\.atomic|\bstartTransaction\s*\(|\bsession\.begin\s*\(|\bwithTransaction\s*\(|\bTransactionTemplate\b|\btransactionTemplate\.execute/;
@@ -247,9 +260,13 @@ function solve(tree, m, add, ctx, u) {
     while ((x = re.exec(stmtText))) out.add(solver.normTerm(x[1]));
     const re2 = /\.set([A-Z]\w*)\s*\(/g; while ((x = re2.exec(stmtText))) out.add(x[1][0].toLowerCase() + x[1].slice(1));
     const re3 = /([A-Za-z_$][\w$.]*)\.([A-Za-z_]\w*)\s*\(/g; while ((x = re3.exec(stmtText))) if (!PURE_CALL.test(x[2])) out.add(solver.normTerm(x[1]));
+    // any call that may change state (or an await, which lets other code run) makes earlier
+    // facts about call results stale: f() may return something else the next time it is asked
+    if (/\bawait\b|\byield\b/.test(stmtText) || mutatingCall(stmtText)) out.add(CALLS);
     return out;
   }
-  const forget = (path, names) => path.filter(f => { const ts = solver.termsOf(f); for (const t of ts) for (const n of names) if (t === n || t.startsWith(n + '.') || (n.startsWith('this.') && (t === n.slice(5) || t.startsWith(n.slice(5) + '.')))) return false; return true; });
+  const forget = (path, names) => path.filter(f => { const ts = solver.termsOf(f);
+    if (names.has && names.has(CALLS) && Array.from(ts).some(isCallTerm)) return false; for (const t of ts) for (const n of names) if (t === n || t.startsWith(n + '.') || (n.startsWith('this.') && (t === n.slice(5) || t.startsWith(n.slice(5) + '.')))) return false; return true; });
 
   function block(nodes, path) {
     for (const nd of nodes) {
@@ -269,7 +286,8 @@ function solve(tree, m, add, ctx, u) {
         const thenEnds = endsFlow(nd.then), elseEnds = nd.else ? endsFlow(nd.else) : false;
         const span = list => list && list.length ? body.slice(list[0].start, list[list.length - 1].end) : '';
         const asThen = assigned(span(nd.then)), asElse = assigned(span(nd.else));
-        const touches = (g, names) => forget([g], names).length === 0;
+        // a condition that awaits is read afresh each time it is asked; remember nothing about it
+        const touches = (g, names) => /\bawait\b/.test(nd.cond) || forget([g], names).length === 0;
         if (thenEnds && !elseEnds) { path = forget(path, asElse); if (!touches(f, asElse)) path = path.concat([solver.not(f)]); }
         else if (elseEnds && !thenEnds) { path = forget(path, asThen); if (!touches(f, asThen)) path = path.concat([f]); }
         else path = forget(forget(path, asThen), asElse);
