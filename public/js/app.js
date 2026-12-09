@@ -352,11 +352,14 @@
   };
 
   // ---------- full screen ----------
-  A.toggleFullscreen = function (on) {
+  A.toggleFullscreen = function (on, opts = {}) {
     const app = AL.$('#app');
     const v = on == null ? !app.classList.contains('fullscreen') : on;
     app.classList.toggle('fullscreen', v);
-    AL.store.set('fullscreen', v);
+    // Embedded, the page around the viewer decides: it takes the frame to
+    // real (browser) full screen, and tells us when the user leaves it.
+    if (AL.embed) { if (!opts.fromHost) A.postToHost({ type: 'archlens:fullscreen', on: v }); }
+    else AL.store.set('fullscreen', v);
     requestAnimationFrame(() => AL.camera.updateMinimap());
     return v;
   };
@@ -684,6 +687,7 @@
       const d = ev.data || {};
       if (d.type === 'archlens:model' && d.model && Array.isArray(d.model.nodes)) await A.setModel(d.model, { keep: !!AL.state.model, quiet: true });
       else if (d.type === 'archlens:select' && d.node && AL.idx && AL.idx.nodes.get(d.node)) A.select({ type: 'node', id: d.node }, { center: true });
+      else if (d.type === 'archlens:fullscreen' && !!d.on !== A.isFullscreen()) { A.toggleFullscreen(!!d.on, { fromHost: true }); }
     });
     A.postToHost({ type: 'archlens:ready' });
   }
@@ -703,7 +707,7 @@
     header();
     AL.sidebar.render();
     AL.details.render();
-    if (AL.store.get('fullscreen', false)) A.toggleFullscreen(true);
+    if (!AL.embed && AL.store.get('fullscreen', false)) A.toggleFullscreen(true);
     if (AL.embed) { initEmbed(); return; }
     if (AL.offline && window.ARCHLENS_MODEL) { await A.setModel(window.ARCHLENS_MODEL); return; }
     const q = new URLSearchParams(location.search);
