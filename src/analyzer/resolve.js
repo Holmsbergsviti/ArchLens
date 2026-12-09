@@ -112,9 +112,23 @@ function externalName(url, fallback) {
   const s = String(url || '');
   let m = /^[a-z][\w+.-]*:\/\/(?:[^@/]*@)?([^/:?#]+)/i.exec(s);
   if (m && !/^\{|\$\{/.test(m[1])) return cleanHost(m[1]);
-  m = /^\$\{([^}:]+)/.exec(s) || /^\{([^}]+)\}/.exec(s);
+  // ${KEY}: configuration (environment, settings), named after its key.
+  m = /^\$\{([^}:]+)/.exec(s);
   if (m) return nameFromKey(m[1]);
+  // {expr}: a value only known at runtime. Its name says which service it is
+  // only when it is named like one (PAYMENT_API, paymentUrl, self.billing_host);
+  // a local `url`, `base`, `request` or `args["url"]` names nothing.
+  m = /^\{([^}]+)\}/.exec(s);
+  if (m && serviceLikeKey(m[1])) return nameFromKey(m[1]);
   return fallback || null;
+}
+
+function serviceLikeKey(k) {
+  const key = String(k).trim();
+  if (!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(key)) return false;   // no calls, subscripts, operators
+  const last = key.split('.').pop();
+  if (/^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(last)) return true;                // PAYMENT_API, BILLING_URL
+  return /.(Url|URL|Uri|URI|Host|Endpoint|_url|_uri|_host|_endpoint)$/.test(last) && !!nameFromKey(key);
 }
 
 function cleanHost(h) {

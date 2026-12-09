@@ -18,7 +18,7 @@ const CONFIG_RE = /^(application.*\.(ya?ml|properties)|bootstrap.*\.(ya?ml|prope
 
 function isTestPath(rel) {
   const r = rel.replace(/\\/g, '/');
-  return /(^|\/)(src\/test|src\/it|test|tests|__tests__|spec|specs|e2e|testdata|Tests?\.[\w.]+|[\w.]+\.Tests?)(\/|$)/.test(r)
+  return /(^|\/)(src\/test|src\/it|test|tests|__tests__|spec|specs|e2e|testdata|fixtures?|__fixtures__|corpus|Tests?\.[\w.]+|[\w.]+\.Tests?)(\/|$)/.test(r)
     || /\.(spec|test)\.[jt]sx?$/.test(r) || /(^|\/)test_[^/]*\.py$/.test(r) || /_test\.py$/.test(r)
     || /(Test|Tests|IT)\.(java|kt|cs)$/.test(r);
 }
