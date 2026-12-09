@@ -226,6 +226,33 @@ The fixtures contain one example of each rule.
 | `?` | Help |
 | Esc | Close help › exit full screen › stop playing › clear selection › back to the landscape |
 
+## Embedding
+
+Another web app can show the viewer in an iframe and feed it a model: serve
+`public/` (with `vendor/elk.bundled.js`) and load `index.html?embed=1` from the
+same origin. The viewer then runs without a server and talks to its parent with
+`postMessage`; messages from any other window or origin are ignored.
+
+Load it with `sandbox="allow-scripts allow-downloads"` (no `allow-same-origin`)
+so the viewer cannot read the host's cookies or storage. Its origin is then
+opaque, so it accepts messages from its parent window only, and the host must
+check `event.source === iframe.contentWindow` instead of the origin. Serve it
+with `frame-ancestors 'self'` so no other site can frame it.
+
+| Direction | Message |
+|---|---|
+| viewer → host | `{type: 'archlens:ready'}` once it can take a model |
+| host → viewer | `{type: 'archlens:model', model}` to show a model (send again to refresh it) |
+| host → viewer | `{type: 'archlens:select', node}` to select and centre a node (`svc:<id>` for a service) |
+| viewer → host | `{type: 'archlens:open', service, file, line}` when a line number is clicked |
+| viewer → host | `{type: 'archlens:selected', node}` when the selection changes (`null` when cleared) |
+
+The node findings are rebuilt from the flat `model.findings`, so a host can add
+or drop findings by editing that one list. A finding with `kind: 'security'`
+(and optionally `category`, `source`) is drawn as a separate purple 🛡 badge,
+and the Findings tab splits into **Security** and **Logic**. `method` and
+`line` are optional for those.
+
 ## HTTP API
 
 The server listens on `127.0.0.1` only, rejects cross-origin requests and requests for other host names (DNS rebinding).

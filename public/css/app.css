@@ -349,6 +349,12 @@ kbd { font: 11px var(--mono); background: var(--bg2); border: 1px solid var(--li
 .fbadge text { font: 700 11px var(--font); fill: #fff; text-anchor: middle; }
 .fbadge.sev-error rect { fill: #dc2626; }
 .fbadge.sev-warn rect { fill: #d97706; }
+.fbadge.security.sev-error rect { fill: #9333ea; }
+.fbadge.security.sev-warn rect { fill: #7c3aed; }
+.finding.kind-security { background: rgba(147,51,234,.07); }
+.chip.security { color: #c4b5fd; border-color: #7c3aed88; }
+.f-mini.security { background: #4c1d95; color: #ddd6fe; }
+body.embed #btn-open, body.embed #btn-reanalyse, body.embed #btn-empty-open, body.embed #btn-empty-github, body.embed [data-export="pdf"], body.embed [data-export="html"] { display: none !important; }
 .node.dim .fbadge { opacity: .5; }
 .finding { border: 1px solid var(--line); border-left: 3px solid var(--line2); border-radius: 7px; padding: 6px 8px; margin-bottom: 6px; background: var(--bg2); }
 .finding.sev-error { border-left-color: #ef4444; }

@@ -56,16 +56,17 @@
   D.SEV_ICON = SEV_ICON; D.SEV_NAME = SEV_NAME;
   function findingEl(f, svc, file, withComp) {
     const cur = AL.state.finding === f.id;
-    return el('div', { class: `finding sev-${f.severity}${cur ? ' cur' : ''}`, 'data-fid': f.id || '' }, [
+    return el('div', { class: `finding sev-${f.severity}${f.kind === 'security' ? ' kind-security' : ''}${cur ? ' cur' : ''}`, 'data-fid': f.id || '' }, [
       el('div', { class: 'f-head' }, [
         el('span', { class: 'f-ico', title: SEV_NAME[f.severity], text: SEV_ICON[f.severity] }),
         el('span', { class: 'f-title', text: f.title }),
-        f.solver ? el('span', { class: 'chip solver', title: 'Proved by the built-in condition solver', text: 'solver' }) : null
+        f.solver ? el('span', { class: 'chip solver', title: 'Proved by the built-in condition solver', text: 'solver' }) : null,
+        f.kind === 'security' ? el('span', { class: 'chip security', title: f.source ? `Security finding from ${f.source}` : 'Security finding', text: f.category || 'security' }) : null
       ]),
       el('div', { class: 'f-where' }, [
         withComp && f.node ? nodeLink(f.node, f.component || nameOf(f.node)) : null, withComp ? ' · ' : null,
-        el('span', { class: 'mname', text: `${f.method}()` }), ' ',
-        el('span', { class: 'src-link', title: 'Open in IDE', text: `line ${f.line}`, onclick: () => AL.openSource(svc, file, f.line) })
+        f.method ? el('span', { class: 'mname', text: `${f.method}()` }) : null, f.method ? ' ' : null,
+        f.line ? el('span', { class: 'src-link', title: 'Open the source', text: `line ${f.line}`, onclick: () => AL.openSource(svc, f.file || file, f.line) }) : (f.file ? el('span', { class: 'mname', text: f.file }) : null)
       ]),
       el('div', { class: 'f-msg', text: f.message })
     ]);
@@ -170,7 +171,9 @@
     if (!list.length) return null;
     const c = s => list.filter(f => f.severity === s).length;
     const parts = [['error', c('error')], ['warn', c('warn')], ['info', c('info')]].filter(x => x[1]);
-    return sec('Logic checks', el('div', { class: 'f-summary' }, [
+    const sec_ = list.filter(f => f.kind === 'security').length;
+    return sec(sec_ ? 'Findings' : 'Logic checks', el('div', { class: 'f-summary' }, [
+      sec_ ? el('span', { class: 'f-mini security', text: `🛡 ${sec_} security` }) : null,
       ...parts.map(([s, k]) => el('span', { class: `f-mini sev-${s}`, text: `${SEV_ICON[s]} ${k} ${SEV_NAME[s].toLowerCase()}${k === 1 ? '' : 's'}` })),
       el('button', { class: 'link', text: 'Show in the Findings tab', onclick: () => AL.sidebar.setTab('findings') }),
       AL.offline ? null : el('button', { class: 'link', text: 'Download PDF report', onclick: () => AL.app.downloadReport() }),
