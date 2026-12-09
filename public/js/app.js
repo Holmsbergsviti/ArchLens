@@ -622,14 +622,17 @@
   //   host -> viewer  {type: 'archlens:select', node}              select and centre a node
   //   viewer -> host  {type: 'archlens:open', service, file, line} a line number was clicked
   //   viewer -> host  {type: 'archlens:selected', node}            the user selected a node (null: cleared)
-  // Messages from any other window or origin are ignored.
+  // Messages from any other window or origin are ignored. In a sandboxed iframe without
+  // allow-same-origin (recommended: the viewer then cannot read the host's storage) the viewer's
+  // origin is opaque, so only the source window is checked; the host should check ev.source.
+  const SANDBOXED = location.origin === 'null';
   A.postToHost = function (msg) {
-    if (AL.embed && window.parent !== window) window.parent.postMessage(msg, location.origin);
+    if (AL.embed && window.parent !== window) window.parent.postMessage(msg, SANDBOXED ? '*' : location.origin);
   };
   function initEmbed() {
     document.body.classList.add('embed');
     window.addEventListener('message', async ev => {
-      if (ev.source !== window.parent || ev.origin !== location.origin) return;
+      if (ev.source !== window.parent || (!SANDBOXED && ev.origin !== location.origin)) return;
       const d = ev.data || {};
       if (d.type === 'archlens:model' && d.model && Array.isArray(d.model.nodes)) await A.setModel(d.model, { keep: !!AL.state.model, quiet: true });
       else if (d.type === 'archlens:select' && d.node && AL.idx && AL.idx.nodes.get(d.node)) A.select({ type: 'node', id: d.node }, { center: true });

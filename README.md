@@ -232,6 +232,12 @@ Another web app can show the viewer in an iframe and feed it a model: serve
 same origin. The viewer then runs without a server and talks to its parent with
 `postMessage`; messages from any other window or origin are ignored.
 
+Load it with `sandbox="allow-scripts allow-downloads"` (no `allow-same-origin`)
+so the viewer cannot read the host's cookies or storage. Its origin is then
+opaque, so it accepts messages from its parent window only, and the host must
+check `event.source === iframe.contentWindow` instead of the origin. Serve it
+with `frame-ancestors 'self'` so no other site can frame it.
+
 | Direction | Message |
 |---|---|
 | viewer → host | `{type: 'archlens:ready'}` once it can take a model |
