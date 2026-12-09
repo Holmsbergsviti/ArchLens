@@ -524,10 +524,15 @@ function makeFacts(units) {
       while ((y = fld.exec(x[2]))) comps[y[2]] = y[1];
       types.set(x[1], comps);
     }
-    const dv = /\b(?:int|long|double|float|short|BigDecimal|Int|Long|Double)?\s*(?:fun\s+)?(\w+)\s*\(\s*\)\s*(?::\s*\w+\s*)?(?:\{\s*return\s+|=\s*)(?:this\.)?(\w+)\s*-\s*(?:this\.)?(\w+)\s*;?\s*\}?/g;
-    while ((x = dv.exec(text))) if (!/^(if|for|while|return|new)$/.test(x[1])) derived.push({ name: x[1], plus: x[2], minus: x[3] });
-    const cv = /\b([a-z]\w*?)Per([A-Z][a-z]\w*)\b/g;
-    while ((x = cv.exec(text))) if (!conversions.some(c => c.name === x[0])) conversions.push({ name: x[0], to: x[1].replace(/s$/, '').toLowerCase(), from: x[2].toLowerCase() });
+    // derived quantities: available() { return onHand - reserved; }, get available() { … }, def available(self): return self.on_hand - self.reserved
+    const dv = /\b(?:get\s+|def\s+|fun\s+)?([A-Za-z_]\w*)\s*\(\s*(?:self)?\s*\)\s*(?::\s*\w+\s*)?(?:->\s*\w+\s*)?(?:\{\s*return\s+|=\s*|:\s*\n?\s*return\s+)(?:this\.|self\.)?(?:get)?([A-Za-z_]\w*)(?:\(\))?\s*-\s*(?:this\.|self\.)?(?:get)?([A-Za-z_]\w*)(?:\(\))?\s*;?/g;
+    while ((x = dv.exec(text))) if (!/^(if|for|while|return|new|elif)$/.test(x[1]) && x[2] !== x[3]) derived.push({ name: x[1].replace(/^get(?=[A-Z])/, ''), plus: x[2], minus: x[3] });
+    // pack-size conversions: unitsPerCase, units_per_case, caseSize, pack_size, unitsInBox, conversionFactor
+    const cv = /\b([A-Za-z]+?)(?:Per|_per_|In|_in_)(Case|Pack|Box|Carton|Pallet|Crate|Bundle|Dozen|Package|Bag|Roll|case|pack|box|carton|pallet|crate|bundle|dozen|package|bag|roll)s?\b|\b(case|pack|box|carton|pallet|crate|bundle|package|bag|roll)_?(?:[Ss]ize|[Qq]ty|[Qq]uantity|[Cc]ount|[Ff]actor)\b/g;
+    while ((x = cv.exec(text))) {
+      const from = (x[2] || x[3]).toLowerCase();
+      if (!conversions.some(c => c.name === x[0])) conversions.push({ name: x[0], to: x[1] ? x[1].replace(/s$/, '').toLowerCase() : 'unit', from });
+    }
   }
   // invariants from guards: if (next < current.reserved()) throw …; … withOnHand(next)  ->  onHand >= reserved
   for (const u of units) for (const m of u.methods || []) {
@@ -667,56 +672,88 @@ function boxedEquality(u, m, add, ctx) {
   }
 }
 
-// transfer(from, to, qty): with from == to, both rows are read, then source - qty and target + qty are saved,
-// and the second save wins: the amount is created out of nothing
-const FROM = /^(from|source|src|sender|debit|payer|origin)(\w*)$/i, TO = /^(to|target|dst|dest|destination|recipient|receiver|credit|payee)(\w*)$/i;
+// transfer(a, b, qty): two records loaded the same way that differ in one argument, one gets an amount taken off
+// and the other gets it added. When a == b both loads return the same row, and the second save (made from a stale
+// copy) wins: the amount is created out of nothing. Found from the code's shape, not from parameter names.
+const norm = n => String(n).replace(/_/g, '').toLowerCase();
 function selfTransfer(u, m, add, ctx) {
-  const params = (m.params || []).map(p => p.name).filter(Boolean);
   const body = m.body || '';
-  for (const a of params) {
-    const fa = FROM.exec(a); if (!fa) continue;
-    const b = params.find(n => { const tb = TO.exec(n); return tb && tb[2].toLowerCase() === fa[2].toLowerCase(); });
-    if (!b) continue;
-    const both = `(?:${esc(a)}|${esc(b)})`;
-    if (new RegExp(`\\b${both}\\s*(?:==|!=|===|!==|\\.equals\\s*\\()\\s*\\(?\\s*${both}\\b|equals\\s*\\(\\s*${both}\\s*,\\s*${both}\\s*\\)|${both}\\s*(?:==|!=|is not|is)\\s*${both}`).test(body)) continue;
-    if (!/[-+]\s*[\w.()]+\s*\)?/.test(body) || !new RegExp(`\\b${esc(a)}\\b`).test(body) || !new RegExp(`\\b${esc(b)}\\b`).test(body)) continue;
-    if (!/(save|update|set|with[A-Z]|UPDATE|\+=|-=)/.test(body)) continue;
-    add('self-transfer', 'warn', 'Source and target can be the same', `Nothing stops ${a} and ${b} from being equal. Then both reads return the same row: the source is saved with the amount taken off, and the target, saved afterwards from its stale copy, gets the amount added on top, so the total grows by the amount moved. Reject ${a} == ${b} (or make both updates relative in SQL: SET qty = qty - ? / qty + ?).`, 0);
+  const loads = [];
+  let x;
+  const re = /(?:^|[;{\n(])\s*(?:(?:final\s+|const\s+|let\s+|var\s+|val\s+)?(?:[A-Z][\w<>.]*\s+)?)([A-Za-z_$][\w$]*)\s*(?::\s*[\w.<>]+\s*)?=(?!=)\s*(?:await\s+)?([\w$.]+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g;
+  while ((x = re.exec(body))) loads.push({ v: x[1], fn: x[2], args: x[3].split(',').map(a => a.trim()), pos: x.index });
+  for (let i = 0; i < loads.length; i++) for (let j = i + 1; j < loads.length; j++) {
+    const A = loads[i], B = loads[j];
+    if (A.fn !== B.fn || A.args.length !== B.args.length || A.v === B.v) continue;
+    const diff = A.args.map((a, k) => a !== B.args[k] ? k : -1).filter(k => k >= 0);
+    if (diff.length !== 1) continue;
+    const p = A.args[diff[0]], q = B.args[diff[0]];
+    if (!/^[A-Za-z_$][\w$.]*(\(\))?$/.test(p) || !/^[A-Za-z_$][\w$.]*(\(\))?$/.test(q)) continue;
+    // a minus on one record and a plus on the other
+    const side = (v, op) => new RegExp(`\\b${esc(v)}\\.(?:get)?[\\w$]+(?:\\(\\))?\\s*\\${op}(?!\\${op})|\\b${esc(v)}\\.[\\w$]+\\s*\\${op}=|\\b${esc(v)}\\[[^\\]]+\\]\\s*\\${op}=`).test(body);
+    if (!((side(A.v, '-') && side(B.v, '+')) || (side(A.v, '+') && side(B.v, '-')))) continue;
+    // is p == q ruled out anywhere?
+    const ps = esc(p), qs = esc(q);
+    const either = `(?:${ps}|${qs})`;
+    if (new RegExp(`${either}\\s*(?:==|!=|===|!==|is\\s+not|is)\\s*${either}|${either}\\s*\\.\\s*equals\\s*\\(\\s*${either}|equals\\s*\\(\\s*${either}\\s*,\\s*${either}|${either}\\s*\\.compareTo\\s*\\(\\s*${either}`).test(body)) continue;
+    add('self-transfer', 'warn', 'Source and target can be the same', `${A.v} and ${B.v} are loaded with ${A.fn}(…) from ${p} and ${q}, and one gets an amount taken off while the other gets it added. Nothing stops ${p} and ${q} from being equal: then both are the same record, the second save is made from a stale copy, and the total grows by the amount moved. Reject ${p} == ${q} first (or make both updates relative in SQL: SET qty = qty - ? / qty + ?).`, B.pos + (body[B.pos] === '\n' ? 1 : 0));
     return;
   }
 }
 
-// if (current.onHand() < qty) … when available() = onHand - reserved exists, and the code reserves or takes stock
+// guard on the raw field when a derived one exists (available = onHand - reserved), before taking or reserving more
 function derivedGuard(u, m, add, ctx) {
   if (!ctx.facts || !ctx.facts.derived.length) return;
   const body = m.body || '';
   let x;
-  const re = /\b(\w+)\.(?:get)?(\w+)\(\)\s*(<|<=|>=|>)\s*([\w.()]+)/g;
+  const re = /\b([A-Za-z_$][\w$]*)\.(?:get)?([A-Za-z_]\w*)(\(\))?\s*(<|<=|>=|>)\s*([\w$.()]+)/g;
   while ((x = re.exec(body))) {
-    const field = x[2][0].toLowerCase() + x[2].slice(1);
-    const d = ctx.facts.derived.find(dv => dv.plus === field);
+    if (x[1] === 'this' || x[1] === 'self') continue;
+    const d = ctx.facts.derived.find(dv => norm(dv.plus) === norm(x[2]));
     if (!d) continue;
-    const after = body.slice(x.index);
-    const minus = d.minus[0].toUpperCase() + d.minus.slice(1), plus = d.plus[0].toUpperCase() + d.plus.slice(1);
-    const grows = new RegExp(`with${minus}\\s*\\(\\s*${esc(x[1])}\\.(?:get)?${d.minus}\\(\\)\\s*\\+|set${minus}\\s*\\(\\s*${esc(x[1])}\\.(?:get)?${d.minus}\\(\\)\\s*\\+|with${plus}\\s*\\(\\s*${esc(x[1])}\\.(?:get)?${d.plus}\\(\\)\\s*-`).test(after);
-    if (!grows) continue;
-    add('wrong-quantity-guard', 'warn', `Checks ${d.plus}, but ${d.name}() is what is free`, `The guard compares ${x[1]}.${x[2]}() with ${short(x[4], 30)}, but this code then ${new RegExp(`with${minus}|set${minus}`).test(after) ? `adds to ${d.minus}` : `takes from ${d.plus}`}. Units already in ${d.minus} are counted as free, so the same stock can be promised twice (${d.name}() = ${d.plus} - ${d.minus}). Compare ${d.name}() instead.`, x.index, { solver: false });
+    const v = esc(x[1]), after = body.slice(x.index);
+    const fld = f => `(?:get)?${f.split('').map(c => /[A-Za-z]/.test(c) ? `[${c.toLowerCase()}${c.toUpperCase()}]` : '_?').join('').replace(/_\?_\?/g, '_?')}_?`;
+    const minusF = fld(d.minus), plusF = fld(d.plus);
+    const grows = new RegExp(`(?:with|set)_?${minusF}\\s*\\(\\s*${v}\\.${minusF}(?:\\(\\))?\\s*\\+|${v}\\.${minusF}\\s*\\+=|${v}\\.${minusF}\\s*=\\s*${v}\\.${minusF}\\s*\\+`).test(after);
+    const shrinks = new RegExp(`(?:with|set)_?${plusF}\\s*\\(\\s*${v}\\.${plusF}(?:\\(\\))?\\s*-|${v}\\.${plusF}\\s*-=|${v}\\.${plusF}\\s*=\\s*${v}\\.${plusF}\\s*-`).test(after);
+    if (!grows && !shrinks) continue;
+    add('wrong-quantity-guard', 'warn', `Checks ${d.plus}, but ${d.name} is what is free`, `The guard compares ${x[1]}.${x[2]}${x[3] || ''} with ${short(x[5], 30)}, but this code then ${grows ? `adds to ${d.minus}` : `takes from ${d.plus}`}. What is already in ${d.minus} is counted as free, so the same amount can be promised twice (${d.name} = ${d.plus} - ${d.minus}). Compare ${d.name} instead.`, x.index, { solver: false });
   }
 }
 
-// stock.addOnHand(…, r.cases()) when products have unitsPerCase: cases added as if they were units
+// a count in packs (cases, boxes, cartons…) added where single units are counted, when the project has a pack size
+const BASE_QTY = /on_?hand|stock|quantity|qty|units|inventory|balance|count|level|available/i;
 function unitMismatch(u, m, add, ctx) {
   if (!ctx.facts || !ctx.facts.conversions.length) return;
   const body = m.body || '';
-  for (const c of ctx.facts.conversions) {
-    const re = new RegExp(`\\b([\\w.]*(?:OnHand|Stock|Quantity|Qty|Units|Inventory|Balance)\\w*)\\s*\\(([^;]*?\\b[\\w.]*${c.from}s?\\w*(?:\\(\\))?[^;]*?)\\)\\s*;`, 'gi');
-    let x;
-    while ((x = re.exec(body))) {
-      if (new RegExp(c.name, 'i').test(x[2]) || /\*/.test(x[2])) continue;
-      if (new RegExp(c.from, 'i').test(x[1])) continue;            // the callee counts in the same unit
-      const arg = new RegExp(`[\\w.]*${c.from}s?\\w*(?:\\(\\))?`, 'i').exec(x[2])[0];
-      add('unit-mismatch', 'warn', `${c.from[0].toUpperCase() + c.from.slice(1)}s used as ${c.to}s`, `${arg} is a number of ${c.from}s, but ${x[1].split('.').pop()}() counts ${c.to}s. The project converts with ${c.name}, which is not applied here: receiving 2 ${c.from}s of 12 adds 2 ${c.to}s instead of 24. Multiply by ${c.name}.`, x.index);
+  const packs = Array.from(new Set(ctx.facts.conversions.map(c => c.from)));
+  const conv = ctx.facts.conversions.map(c => esc(c.name)).join('|');
+  const packWord = `(?:${packs.join('|')})(?:e?s)?`;
+  const hits = [];
+  let x;
+  // calls: stock.addOnHand(id, r.cases()), inventory.add_stock(sku, delivery.boxes)
+  const call = /\b([\w$.]*?)([A-Za-z_]\w*)\s*\(([^;()]*(?:\([^()]*\)[^;()]*)*)\)/g;
+  while ((x = call.exec(body))) {
+    if (!BASE_QTY.test(x[2]) || new RegExp(packWord, 'i').test(x[2])) continue;
+    const args = x[3].split(',');
+    for (const a of args) {
+      const t = a.trim();
+      if (!t || /\*/.test(t) || (conv && new RegExp(conv, 'i').test(t))) continue;
+      if (!new RegExp(`(^|[._])(${packs.join('|')})(e?s)?(_\\w+)?(\\(\\))?$|[a-z](${packs.map(p => p[0].toUpperCase() + p.slice(1)).join('|')})(e?s)?\\w*(\\(\\))?$|^(${packs.join('|')})(e?s)?\\w*(\\(\\))?$`).test(t)) continue;
+      hits.push({ pos: x.index, val: t, target: x[2] });
     }
+  }
+  // assignments: item.on_hand += delivery.cases, stock.units = stock.units + r.boxes
+  const asg = /\b([\w$.]*?([A-Za-z_]\w*))\s*(\+=|-=|=)\s*([^;\n]+)/g;
+  while ((x = asg.exec(body))) {
+    if (!BASE_QTY.test(x[2]) || new RegExp(packWord, 'i').test(x[2]) || /\*/.test(x[4]) || (conv && new RegExp(conv, 'i').test(x[4]))) continue;
+    const t = x[4].split(/[+\-]/).map(z => z.trim()).find(z => new RegExp(`(^|[._])(${packs.join('|')})(e?s)?(_\\w+)?(\\(\\))?$|[a-z](${packs.map(p => p[0].toUpperCase() + p.slice(1)).join('|')})(e?s)?\\w*(\\(\\))?$`).test(z));
+    if (t && x[3] !== '=' || (t && new RegExp(`\\b${esc(x[1])}\\b`).test(x[4]))) hits.push({ pos: x.index, val: t, target: x[1] });
+  }
+  for (const h of hits) {
+    const unit = (/(case|pack|box|carton|pallet|crate|bundle|dozen|package|bag|roll)/i.exec(h.val) || [])[1].toLowerCase();
+    const c = ctx.facts.conversions.find(cc => cc.from === unit) || ctx.facts.conversions[0];
+    add('unit-mismatch', 'warn', `${unit[0].toUpperCase() + unit.slice(1)}s used as single ${c.to}s`, `${short(h.val, 30)} is a number of ${unit}s, but ${h.target.split('.').pop()} counts single ${c.to}s. The project converts with ${c.name}, which is not applied here: 2 ${unit}s of 12 add 2 instead of 24. Multiply by ${c.name}.`, h.pos);
   }
 }
 

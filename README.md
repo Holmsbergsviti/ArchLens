@@ -136,9 +136,9 @@ On that tree it looks for likely bugs:
 | Date and time read without a time zone | warning / note | `new Date(\`${d}T23:59:59\`)` without `Z` or an offset is read in the server's zone; a warning when the project stores a time zone per record. |
 | Discount codes can be repeated and stacked | warning | A loop over codes from the request takes a discount off a total each time, and the list is not de-duplicated (CWE-837). |
 | Boxed values compared with `==` | error | Java `Long`/`Integer`/`String`/`BigDecimal` compared with `==` or `!=` (types read from parameters, locals and record components). |
-| Source and target can be the same | warning | `transfer(from, to, …)`-style methods that never reject `from == to`. |
-| Guard checks the raw quantity | warning | `onHand() < qty` before reserving, when `available() = onHand - reserved` exists. |
-| Value used in the wrong unit | warning | `addOnHand(…, r.cases())` when the project converts with `unitsPerCase`. |
+| Source and target can be the same | warning | Two records loaded the same way from different arguments, one decreased and one increased, with no check that the arguments differ. Found from the code's shape, whatever the names. |
+| Guard checks the raw quantity | warning | `onHand < qty` before reserving or taking more, when a derived `available = onHand - reserved` exists (Java/Kotlin methods, JS getters, Python properties). |
+| Value used in the wrong unit | warning | A count of cases, packs, boxes, cartons, pallets… added to a stock or quantity without the project's pack size (`unitsPerCase`, `carton_size`, `unitsInBox`, …). |
 | Field written without the check used elsewhere | warning | One method refuses `onHand < reserved`, another sets `onHand` with no check. |
 
 A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it. It reports:

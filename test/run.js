@@ -406,6 +406,47 @@ test('business-logic rules (Java): boxed ==, self-transfer, raw-quantity guard, 
   assert.ok(loop && loop.severity === 'info' && !/partial/.test(loop.message), 'a loop inside @Transactional is a note, not a partial-save warning');
 });
 
+test('logic rules are general: same bugs with other names, in Python and JS', () => {
+  // Python: wallets (balance/held), cartons with carton_size, move between accounts a/b
+  const py = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-general-py-'));
+  fs.writeFileSync(path.join(py, 'requirements.txt'), 'flask\n');
+  fs.writeFileSync(path.join(py, 'models.py'), [
+    'class Wallet:', '    def __init__(self, balance, held):', '        self.balance = balance', '        self.held = held', '',
+    '    @property', '    def spendable(self):', '        return self.balance - self.held', '',
+    'class Sku:', '    carton_size = 24', ''].join('\n'));
+  fs.writeFileSync(path.join(py, 'service.py'), [
+    'from flask import Blueprint', 'from .repo import repo', 'bp = Blueprint("w", __name__)', '',
+    '@bp.route("/hold", methods=("POST",))', 'def hold(wallet_id, amount):', '    w = repo.load(wallet_id)', '    if w.balance < amount:', '        raise ValueError("low")', '    w.held += amount', '    repo.store(w)', '',
+    '@bp.route("/hold2", methods=("POST",))', 'def hold_ok(wallet_id, amount):', '    w = repo.load(wallet_id)', '    if w.spendable < amount:', '        raise ValueError("low")', '    w.held += amount', '    repo.store(w)', '',
+    '@bp.route("/move", methods=("POST",))', 'def move(a, b, amount):', '    first = repo.load(a)', '    second = repo.load(b)', '    first.balance -= amount', '    second.balance += amount', '    repo.store(first)', '    repo.store(second)', '',
+    '@bp.route("/move2", methods=("POST",))', 'def move_ok(a, b, amount):', '    if a == b:', '        raise ValueError("same")', '    first = repo.load(a)', '    second = repo.load(b)', '    first.balance -= amount', '    second.balance += amount', '',
+    '@bp.route("/receive", methods=("POST",))', 'def receive(item, delivery):', '    item.stock_level += delivery.cartons', '    repo.store(item)', '',
+    '@bp.route("/receive2", methods=("POST",))', 'def receive_ok(item, delivery, sku):', '    item.stock_level += delivery.cartons * sku.carton_size', '    repo.store(item)', ''].join('\n'));
+  fs.writeFileSync(path.join(py, 'repo.py'), 'class Repo:\n    def load(self, i):\n        return None\n    def store(self, x):\n        pass\nrepo = Repo()\n');
+  const m1 = analyzer.analyze(py);
+  const got1 = rule => m1.findings.filter(f => f.rule === rule).map(f => f.method).sort();
+  assert.deepEqual(got1('wrong-quantity-guard'), ['hold'], 'Python property spendable = balance - held');
+  assert.deepEqual(got1('self-transfer'), ['move'], 'found from the loads, not from parameter names');
+  assert.deepEqual(got1('unit-mismatch'), ['receive'], 'cartons with carton_size');
+
+  // JS: seats (capacity/booked getter), boxes with unitsInBox, moving points between two members
+  const js = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-general-js-'));
+  fs.writeFileSync(path.join(js, 'package.json'), JSON.stringify({ name: 'club', dependencies: { express: '4' } }));
+  fs.writeFileSync(path.join(js, 'models.js'), 'class Slot {\n  get free() { return this.capacity - this.booked; }\n}\nconst unitsInBox = 6;\nmodule.exports = { Slot, unitsInBox };\n');
+  fs.writeFileSync(path.join(js, 'app.js'), [
+    "const express = require('express');", "const repo = require('./repo');", 'const app = express();',
+    "app.post('/book', async (req, res) => {", '  const slot = await repo.get(req.body.slot);', '  if (slot.capacity < req.body.n) return res.status(409).end();', '  slot.booked += req.body.n;', '  await repo.put(slot);', '  res.end();', '});',
+    "app.post('/gift', async (req, res) => {", '  const giver = await repo.member(req.body.giver);', '  const taker = await repo.member(req.body.taker);', '  giver.points -= req.body.points;', '  taker.points += req.body.points;', '  await repo.put(giver); await repo.put(taker);', '  res.end();', '});',
+    "app.post('/restock', async (req, res) => {", '  const item = await repo.get(req.body.sku);', '  item.quantity += req.body.boxes;', '  await repo.put(item);', '  res.end();', '});',
+    'module.exports = app;', ''].join('\n'));
+  fs.writeFileSync(path.join(js, 'repo.js'), 'module.exports = { get: async () => ({}), member: async () => ({}), put: async () => {} };\n');
+  const m2 = analyzer.analyze(js);
+  const got2 = rule => m2.findings.filter(f => f.rule === rule).length;
+  assert.equal(got2('wrong-quantity-guard'), 1, 'JS getter free = capacity - booked');
+  assert.equal(got2('self-transfer'), 1, 'giver/taker are not "from"/"to" names');
+  assert.equal(got2('unit-mismatch'), 1, 'boxes with unitsInBox');
+});
+
 test('findings report is a valid PDF with explanations and code', async () => {
   const { buildFindingsPdf } = require('../src/report');
   const m = analyzer.analyzeParent(FIX, {});
