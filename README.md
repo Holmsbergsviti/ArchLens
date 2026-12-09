@@ -123,7 +123,7 @@ On that tree it looks for likely bugs:
 | Message sent before the data is saved | error | A message or mail goes out before the database write in the same method. |
 | Message sent before the transaction commits | warning | Publishing inside `@Transactional` / `transaction.atomic` / `BeginTransaction` with no after-commit hook or outbox. |
 | Remote call inside a database transaction | warning | An HTTP or gRPC call while the transaction is open. |
-| Database write inside a loop | warning | One round trip per item and partial saves on failure. Queries, remote calls and publishes in loops are notes. |
+| Database write inside a loop | warning / note | One round trip per item and partial saves on failure (a note only when the method runs in a transaction). Queries, remote calls and publishes in loops are notes. |
 | HTTP call without a timeout | warning / note | Python `requests` without `timeout=` (warning); clients with no timeout, retry or circuit breaker in their file or the config (note). |
 | Exception swallowed | warning / note | An empty `catch (Exception)` / `except:` (warning); an empty catch of a narrow type, or one that only logs (note). |
 | Unreachable code | warning | Statements after a `return` / `throw` on every path. |
@@ -135,6 +135,11 @@ On that tree it looks for likely bugs:
 | Total wraps around above 2,147,483,647 | warning | JavaScript `x \| 0`, `x >> 0`, `~~x`, or a helper such as `toInt = n => n \| 0`, applied to a price × quantity (CWE-190). |
 | Date and time read without a time zone | warning / note | `new Date(\`${d}T23:59:59\`)` without `Z` or an offset is read in the server's zone; a warning when the project stores a time zone per record. |
 | Discount codes can be repeated and stacked | warning | A loop over codes from the request takes a discount off a total each time, and the list is not de-duplicated (CWE-837). |
+| Boxed values compared with `==` | error | Java `Long`/`Integer`/`String`/`BigDecimal` compared with `==` or `!=` (types read from parameters, locals and record components). |
+| Source and target can be the same | warning | `transfer(from, to, …)`-style methods that never reject `from == to`. |
+| Guard checks the raw quantity | warning | `onHand() < qty` before reserving, when `available() = onHand - reserved` exists. |
+| Value used in the wrong unit | warning | `addOnHand(…, r.cases())` when the project converts with `unitsPerCase`. |
+| Field written without the check used elsewhere | warning | One method refuses `onHand < reserved`, another sets `onHand` with no check. |
 
 A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it. It reports:
 

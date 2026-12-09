@@ -86,6 +86,7 @@ function analyzeMethod(u, m, ctx) {
   ctx = Object.assign({}, ctx, { scratch });
 
   // ---- rule: database writes / remote calls inside loops
+  const txLoop = isTransactional(u, m);
   for (const e of placed) {
     if (scratch) break;
     const loop = e.path.find(nd => nd.t === 'loop' && e.ev.pos >= (nd.bodyStart != null ? nd.bodyStart : nd.headEnd) && !POLLING.test(nd.head || ''));
@@ -93,7 +94,8 @@ function analyzeMethod(u, m, ctx) {
     const sqlW = e.fx.find(f => f.type === 'sql' && f.write), sqlR = e.fx.find(f => f.type === 'sql' && !f.write);
     const http = e.fx.find(f => f.type === 'http' || f.type === 'rpc');
     const msg = e.fx.find(f => f.type === 'msg');
-    if (sqlW) add('write-in-loop', 'warn', 'Database write inside a loop', `${sqlW.via || sqlW.text} runs once per item of “${short(loop.head, 50)}”. Each pass is a round trip, and a failure halfway leaves part of the data saved. Collect the items and save them in one batch.`, e.ev.pos);
+    if (sqlW && txLoop) add('write-in-loop', 'info', 'Database write inside a loop', `${sqlW.via || sqlW.text} runs once per item of “${short(loop.head, 50)}”. The method runs in a transaction, so a failure rolls everything back; the cost is one round trip per item. Fine for short lists; batch it if the list can be long.`, e.ev.pos);
+    else if (sqlW) add('write-in-loop', 'warn', 'Database write inside a loop', `${sqlW.via || sqlW.text} runs once per item of “${short(loop.head, 50)}”, with no transaction around it. Each pass is a round trip, and a failure halfway leaves part of the data saved. Wrap it in a transaction, or collect the items and save them in one batch.`, e.ev.pos);
     else if (sqlR) add('query-in-loop', 'info', 'Query inside a loop (N+1)', `${sqlR.via || sqlR.text} runs once per item of “${short(loop.head, 50)}”. Load the data for all items with one query.`, e.ev.pos);
     if (http) add('remote-call-in-loop', 'info', 'Remote call inside a loop', `${http.via || http.text} is called once per item of “${short(loop.head, 50)}”. Slow and fragile for long lists: batch it or call it in parallel with a limit.`, e.ev.pos);
     if (msg && !sqlW) add('publish-in-loop', 'info', 'Message published inside a loop', `${msg.via || msg.text} sends one message per item of “${short(loop.head, 50)}”.`, e.ev.pos);
@@ -186,6 +188,21 @@ function analyzeMethod(u, m, ctx) {
 
   // ---- discounts applied once per user-supplied code, with duplicates allowed
   stacking(u, m, tree, add, ctx);
+
+  // ---- Java: Long == Long compares references
+  boxedEquality(u, m, add, ctx);
+
+  // ---- moving an amount between two records that may be the same one
+  selfTransfer(u, m, add, ctx);
+
+  // ---- a guard on the raw field when a derived one (available = onHand - reserved) exists
+  derivedGuard(u, m, add, ctx);
+
+  // ---- cases added where units are counted
+  unitMismatch(u, m, add, ctx);
+
+  // ---- a field written without the check another method makes before writing it
+  invariantGap(u, m, add, ctx);
 
   // ---- read, check, then write the read value back (lost update / TOCTOU)
   readCheckWrite(u, m, tree, add, tx);
@@ -476,6 +493,7 @@ function makeFacts(units) {
   for (const u of units) {
     const text = u.fileText || u.text || '';
     if (seen.has(text)) continue; seen.add(text);
+    if (u.lang === 'java' || u.lang === 'kotlin' || u.lang === 'cs') u._typedText = true;
     let x;
     const upd = /\bUPDATE\s+["`[]?(\w+)["`\]]?\s+SET\s+(\w+)\s*=\s*'(\w+)'/gi;
     while ((x = upd.exec(text))) { put(`${x[1].toLowerCase()}.${x[2]}`, x[3]); put(x[2], x[3]); }
@@ -489,7 +507,41 @@ function makeFacts(units) {
     const zh = /(?:function\s+|(?:const|let|var|def)\s+)([\w$]*(?:[Zz]oned|[Tt]o[Uu]tc|[Ff]rom[Zz]one|[Ii]n[Zz]one|tz_?localize|make_aware|localize)[\w$]*)/g;
     while ((x = zh.exec(text))) zoneHelpers.add(x[1]);
   }
+  // Java/Kotlin records and classes: component types and derived quantities (available() { return onHand - reserved; })
+  const types = new Map(), derived = [], conversions = [], invariants = [];
+  for (const text of seen) {
+    let x;
+    const rec = /\brecord\s+([A-Z]\w*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)/g;
+    while ((x = rec.exec(text))) {
+      const comps = {};
+      for (const part of x[2].split(',')) { const t = /([\w.<>[\]?]+)\s+(\w+)\s*$/.exec(part.replace(/@\w+(\([^)]*\))?/g, '').trim()); if (t) comps[t[2]] = t[1]; }
+      types.set(x[1], comps);
+    }
+    const cls = /\bclass\s+([A-Z]\w*)[^{]*\{([\s\S]*?)\n\}/g;
+    while ((x = cls.exec(text))) {
+      const comps = types.get(x[1]) || {};
+      const fld = /^\s*(?:private|protected|public)?\s*(?:final\s+)?([A-Z][\w.<>]*)\s+(\w+)\s*[;=]/gm; let y;
+      while ((y = fld.exec(x[2]))) comps[y[2]] = y[1];
+      types.set(x[1], comps);
+    }
+    const dv = /\b(?:int|long|double|float|short|BigDecimal|Int|Long|Double)?\s*(?:fun\s+)?(\w+)\s*\(\s*\)\s*(?::\s*\w+\s*)?(?:\{\s*return\s+|=\s*)(?:this\.)?(\w+)\s*-\s*(?:this\.)?(\w+)\s*;?\s*\}?/g;
+    while ((x = dv.exec(text))) if (!/^(if|for|while|return|new)$/.test(x[1])) derived.push({ name: x[1], plus: x[2], minus: x[3] });
+    const cv = /\b([a-z]\w*?)Per([A-Z][a-z]\w*)\b/g;
+    while ((x = cv.exec(text))) if (!conversions.some(c => c.name === x[0])) conversions.push({ name: x[0], to: x[1].replace(/s$/, '').toLowerCase(), from: x[2].toLowerCase() });
+  }
+  // invariants from guards: if (next < current.reserved()) throw …; … withOnHand(next)  ->  onHand >= reserved
+  for (const u of units) for (const m of u.methods || []) {
+    const body = m.body || '';
+    let x;
+    const g = /\bif\s*\(\s*(\w+)\s*(<|<=)\s*(\w+)\.(?:get)?([A-Za-z]\w*)\s*\(\s*\)\s*\)\s*\{?\s*(?:throw|return)/g;
+    while ((x = g.exec(body))) {
+      const after = body.slice(x.index);
+      const w = new RegExp(`\\b(?:with|set)([A-Z]\\w*)\\s*\\((?:[^;()]*,\\s*)*${x[1]}\\s*\\)`).exec(after);
+      if (w) invariants.push({ field: w[1][0].toLowerCase() + w[1].slice(1), other: x[4][0].toLowerCase() + x[4].slice(1), where: `${u.name}.${m.name}()`, method: m });
+    }
+  }
   return {
+    types, derived, conversions, invariants,
     states: (table, col) => Array.from(new Set([...(states.get(`${table}.${col}`) || []), ...(states.get(col) || [])])),
     truncators, tzField, zoneHelpers
   };
@@ -580,6 +632,109 @@ function stacking(u, m, tree, add, ctx) {
     if (!red || !MONEY.test(red[1])) return;
     add('discount-stacking', 'warn', 'Discount codes can be repeated and stacked', `The loop takes a discount off ${red[1]} once for every ${item} in ${coll}, which comes from the request (${short(rhs, 40)}) and is not de-duplicated. Sending the same code several times (A,A,A,A,A) applies it again each time, and different codes compound, so the price can drop close to zero. Remove duplicates (new Set(${coll})), and decide whether codes may stack at all (usually one per order, or a cap on the total discount).`, nd.start);
   });
+}
+
+// types of the names used in a Java method: parameters, locals, for-each variables
+function localTypes(m) {
+  const t = {};
+  for (const p of m.params || []) if (p.name && p.type) t[p.name] = String(p.type).replace(/^final\s+/, '').trim();
+  const body = m.body || '';
+  let x;
+  const decl = /(?:^|[;{(\s])(?:final\s+)?([A-Z]\w*)(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s+(\w+)\s*(?:=|:|;)/g;
+  while ((x = decl.exec(body))) if (!/^(return|new|throw)$/.test(x[2])) t[x[2]] = x[1];
+  return t;
+}
+const BOXED = /^(Long|Integer|Short|Byte|Character|Double|Float|Boolean|String|BigDecimal|BigInteger|UUID)$/;
+function boxedEquality(u, m, add, ctx) {
+  if (u.lang !== 'java' || !ctx.facts) return;
+  const body = m.body || '';
+  if (!/[=!]=/.test(body)) return;
+  const local = localTypes(m);
+  const typeOf = expr => {
+    const a = /^(\w+)\.(?:get)?(\w+)\(\)$/.exec(expr);
+    if (a) { const owner = local[a[1]] || (a[1] === 'this' ? u.name : null); const comps = owner && ctx.facts.types.get(owner); if (!comps) return null; const k = a[2][0].toLowerCase() + a[2].slice(1); return comps[k] || comps[a[2]] || null; }
+    if (/^\w+$/.test(expr)) return local[expr] || null;
+    return null;
+  };
+  let x;
+  const re = /([\w$]+(?:\.[\w$]+\(\))?)\s*(==|!=)\s*([\w$]+(?:\.[\w$]+\(\))?)/g;
+  while ((x = re.exec(body))) {
+    if (/^(null|true|false|\d+[lL]?)$/.test(x[1]) || /^(null|true|false|\d+[lL]?)$/.test(x[3])) continue;
+    const ta = typeOf(x[1]), tb = typeOf(x[3]);
+    if (!ta || !tb || !BOXED.test(ta) || !BOXED.test(tb)) continue;
+    const str = ta === 'String' || tb === 'String';
+    add('boxed-equality', 'error', `${ta} compared with ${x[2]}`, `${x[1]} and ${x[3]} are both ${ta === tb ? ta : `${ta}/${tb}`} objects, so ${x[2]} compares references, not values. ${str ? 'Two equal strings are often different objects, so the check fails at random.' : `Java caches ${ta} values from -128 to 127 only: for small ids the check works in tests, for larger ones equal values compare as different${x[2] === '==' ? ' and the check never fires (here: a guard that is silently skipped)' : ''}.`} Use ${x[2] === '!=' ? '!' : ''}Objects.equals(${x[1]}, ${x[3]}) or compare primitives.`, x.index, { solver: false });
+  }
+}
+
+// transfer(from, to, qty): with from == to, both rows are read, then source - qty and target + qty are saved,
+// and the second save wins: the amount is created out of nothing
+const FROM = /^(from|source|src|sender|debit|payer|origin)(\w*)$/i, TO = /^(to|target|dst|dest|destination|recipient|receiver|credit|payee)(\w*)$/i;
+function selfTransfer(u, m, add, ctx) {
+  const params = (m.params || []).map(p => p.name).filter(Boolean);
+  const body = m.body || '';
+  for (const a of params) {
+    const fa = FROM.exec(a); if (!fa) continue;
+    const b = params.find(n => { const tb = TO.exec(n); return tb && tb[2].toLowerCase() === fa[2].toLowerCase(); });
+    if (!b) continue;
+    const both = `(?:${esc(a)}|${esc(b)})`;
+    if (new RegExp(`\\b${both}\\s*(?:==|!=|===|!==|\\.equals\\s*\\()\\s*\\(?\\s*${both}\\b|equals\\s*\\(\\s*${both}\\s*,\\s*${both}\\s*\\)|${both}\\s*(?:==|!=|is not|is)\\s*${both}`).test(body)) continue;
+    if (!/[-+]\s*[\w.()]+\s*\)?/.test(body) || !new RegExp(`\\b${esc(a)}\\b`).test(body) || !new RegExp(`\\b${esc(b)}\\b`).test(body)) continue;
+    if (!/(save|update|set|with[A-Z]|UPDATE|\+=|-=)/.test(body)) continue;
+    add('self-transfer', 'warn', 'Source and target can be the same', `Nothing stops ${a} and ${b} from being equal. Then both reads return the same row: the source is saved with the amount taken off, and the target, saved afterwards from its stale copy, gets the amount added on top, so the total grows by the amount moved. Reject ${a} == ${b} (or make both updates relative in SQL: SET qty = qty - ? / qty + ?).`, 0);
+    return;
+  }
+}
+
+// if (current.onHand() < qty) … when available() = onHand - reserved exists, and the code reserves or takes stock
+function derivedGuard(u, m, add, ctx) {
+  if (!ctx.facts || !ctx.facts.derived.length) return;
+  const body = m.body || '';
+  let x;
+  const re = /\b(\w+)\.(?:get)?(\w+)\(\)\s*(<|<=|>=|>)\s*([\w.()]+)/g;
+  while ((x = re.exec(body))) {
+    const field = x[2][0].toLowerCase() + x[2].slice(1);
+    const d = ctx.facts.derived.find(dv => dv.plus === field);
+    if (!d) continue;
+    const after = body.slice(x.index);
+    const minus = d.minus[0].toUpperCase() + d.minus.slice(1), plus = d.plus[0].toUpperCase() + d.plus.slice(1);
+    const grows = new RegExp(`with${minus}\\s*\\(\\s*${esc(x[1])}\\.(?:get)?${d.minus}\\(\\)\\s*\\+|set${minus}\\s*\\(\\s*${esc(x[1])}\\.(?:get)?${d.minus}\\(\\)\\s*\\+|with${plus}\\s*\\(\\s*${esc(x[1])}\\.(?:get)?${d.plus}\\(\\)\\s*-`).test(after);
+    if (!grows) continue;
+    add('wrong-quantity-guard', 'warn', `Checks ${d.plus}, but ${d.name}() is what is free`, `The guard compares ${x[1]}.${x[2]}() with ${short(x[4], 30)}, but this code then ${new RegExp(`with${minus}|set${minus}`).test(after) ? `adds to ${d.minus}` : `takes from ${d.plus}`}. Units already in ${d.minus} are counted as free, so the same stock can be promised twice (${d.name}() = ${d.plus} - ${d.minus}). Compare ${d.name}() instead.`, x.index, { solver: false });
+  }
+}
+
+// stock.addOnHand(…, r.cases()) when products have unitsPerCase: cases added as if they were units
+function unitMismatch(u, m, add, ctx) {
+  if (!ctx.facts || !ctx.facts.conversions.length) return;
+  const body = m.body || '';
+  for (const c of ctx.facts.conversions) {
+    const re = new RegExp(`\\b([\\w.]*(?:OnHand|Stock|Quantity|Qty|Units|Inventory|Balance)\\w*)\\s*\\(([^;]*?\\b[\\w.]*${c.from}s?\\w*(?:\\(\\))?[^;]*?)\\)\\s*;`, 'gi');
+    let x;
+    while ((x = re.exec(body))) {
+      if (new RegExp(c.name, 'i').test(x[2]) || /\*/.test(x[2])) continue;
+      if (new RegExp(c.from, 'i').test(x[1])) continue;            // the callee counts in the same unit
+      const arg = new RegExp(`[\\w.]*${c.from}s?\\w*(?:\\(\\))?`, 'i').exec(x[2])[0];
+      add('unit-mismatch', 'warn', `${c.from[0].toUpperCase() + c.from.slice(1)}s used as ${c.to}s`, `${arg} is a number of ${c.from}s, but ${x[1].split('.').pop()}() counts ${c.to}s. The project converts with ${c.name}, which is not applied here: receiving 2 ${c.from}s of 12 adds 2 ${c.to}s instead of 24. Multiply by ${c.name}.`, x.index);
+    }
+  }
+}
+
+// adjust() refuses to set onHand below reserved; cycleCount() sets onHand with no such check
+function invariantGap(u, m, add, ctx) {
+  if (!ctx.facts || !ctx.facts.invariants.length) return;
+  const body = m.body || '';
+  for (const inv of ctx.facts.invariants) {
+    if (inv.method === m) continue;
+    const F = inv.field[0].toUpperCase() + inv.field.slice(1);
+    const re = new RegExp(`\\b(?:set|with)${F}\\s*\\(([^;]*)\\)`, 'g');
+    let x;
+    while ((x = re.exec(body))) {
+      if (new RegExp(`\\b${inv.field}\\s*\\(\\)\\s*[-+]|\\b${inv.other}\\b|available`, 'i').test(x[1] + body.slice(0, x.index))) continue;
+      add('invariant-gap', 'warn', `${inv.field} can drop below ${inv.other}`, `${inv.where} refuses to set ${inv.field} below ${inv.other}, but this writes ${inv.field} with no such check. A value under ${inv.other} leaves the reserved amount uncovered (available goes negative) and later steps fail or oversell. Apply the same check here (or put it in one place both use).`, x.index);
+      return;
+    }
+  }
 }
 
 // callers of each method, for messages such as "used by bookings.create() at line 47"

@@ -120,5 +120,30 @@ module.exports = {
     name: 'Discount codes can be repeated and stacked', cwe: 'CWE-837: Improper Enforcement of a Single, Unique Action',
     why: 'A discount is applied once for every code in a list that comes from the request, and the list is not de-duplicated. The same code can be sent several times and is applied again each time; different codes compound. Per-code usage limits do not help when the limit is checked before the use is counted, or is higher than the number of copies.',
     fix: 'Remove duplicates before the loop (new Set), decide whether codes may stack at all (often one code per order), and cap the total discount. Count each use atomically (UPDATE ... SET uses = uses + 1 WHERE code = ? AND uses < max_uses).'
+  },
+  'boxed-equality': {
+    name: 'Boxed values compared with ==', cwe: 'CWE-595: Comparison of Object References Instead of Object Contents',
+    why: 'In Java, == on Long, Integer, String or BigDecimal objects compares references, not values. Java caches Long and Integer values from -128 to 127, so the comparison works in tests with small ids and silently fails in production with larger ones. A guard such as "you cannot approve your own order" then never fires.',
+    fix: 'Use Objects.equals(a, b), or compare primitives (a.longValue() == b). Make id fields primitive where null is not a valid value.'
+  },
+  'self-transfer': {
+    name: 'Source and target can be the same', cwe: 'CWE-840: Business Logic Errors',
+    why: 'A method moves an amount from one record to another, but nothing rejects the case where both are the same. Both reads return the same row; the source is saved with the amount taken off, then the target, saved from its stale copy, gets the amount added on top. The amount is created out of nothing.',
+    fix: 'Reject from == to at the start, or update both rows with relative SQL (SET qty = qty - ? / qty + ?) so the order of saves no longer matters.'
+  },
+  'wrong-quantity-guard': {
+    name: 'Guard checks the raw quantity, not what is free', cwe: 'CWE-840: Business Logic Errors',
+    why: 'The record has a derived quantity (for example available() = onHand - reserved), but the guard compares the raw field (onHand) with the request before reserving or taking more. Units already reserved are counted as free, so the same stock can be promised to several orders.',
+    fix: 'Compare the derived quantity (available()) and, under concurrency, do the check and the change in one guarded UPDATE.'
+  },
+  'unit-mismatch': {
+    name: 'Value used in the wrong unit', cwe: 'CWE-682: Incorrect Calculation',
+    why: 'A value counted in one unit (cases, packs, boxes) is passed where another unit is counted (units), while the project defines a conversion (unitsPerCase) that is not applied. Stock, prices or totals are off by the conversion factor.',
+    fix: 'Multiply by the conversion factor where the unit changes, and name variables and methods after their unit (casesReceived, unitsOnHand) so mismatches are visible.'
+  },
+  'invariant-gap': {
+    name: 'Field written without the check used elsewhere', cwe: 'CWE-840: Business Logic Errors',
+    why: 'One method refuses to set a field below another (for example onHand below reserved), but this method writes the same field without that check. The invariant the rest of the code relies on can be broken through this path, leaving reserved stock uncovered.',
+    fix: 'Apply the same check here, or move it into one method (or a database CHECK constraint) that every write goes through.'
   }
 };

@@ -357,6 +357,55 @@ test('business-logic rules (JS): state bypass, 32-bit totals, zone-less dates, s
   assert.deepEqual(got('missing-lower-bound'), ['app.js:19'], 'parseCount() returns only positive numbers; parseLoose() does not');
 });
 
+test('business-logic rules (Java): boxed ==, self-transfer, raw-quantity guard, units, invariants, @Transactional loops', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-logic-java-'));
+  const pkg = path.join(dir, 'src', 'main', 'java', 'com', 'shop');
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pom.xml'), '<project><artifactId>shop</artifactId><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>');
+  const w = (name, text) => fs.writeFileSync(path.join(pkg, name), 'package com.shop;\n' + text);
+  w('Stock.java', 'public record Stock(long productId, int onHand, int reserved) {\n    public int available() {\n        return onHand - reserved;\n    }\n    public Stock withOnHand(int v) { return new Stock(productId, v, reserved); }\n    public Stock withReserved(int v) { return new Stock(productId, onHand, v); }\n}\n');
+  w('Order.java', 'public record Order(Long id, Long createdBy, String status) {\n}\n');
+  w('Product.java', 'public record Product(Long id, int unitsPerCase) {\n}\n');
+  w('StockService.java', [
+    'import org.springframework.stereotype.Service;', 'import org.springframework.transaction.annotation.Transactional;', 'import java.util.List;',
+    '@Service', 'public class StockService {',
+    '    private final StockRepository stock;', '    private final OrderRepository orders;',
+    '    public StockService(StockRepository stock, OrderRepository orders) { this.stock = stock; this.orders = orders; }',
+    '    @Transactional', '    public void approve(Long meId, long orderId) {', '        Order o = orders.find(orderId);',
+    '        if (o.createdBy() == meId) {', '            throw new IllegalStateException("own order");', '        }', '        orders.approve(orderId);', '    }',
+    '    @Transactional', '    public void approveOk(Long meId, long orderId) {', '        Order o = orders.find(orderId);',
+    '        if (java.util.Objects.equals(o.createdBy(), meId)) {', '            throw new IllegalStateException("own order");', '        }', '        orders.approve(orderId);', '    }',
+    '    @Transactional', '    public void reserve(long productId, int qty) {', '        Stock current = stock.lock(productId);',
+    '        if (current.onHand() < qty) {', '            throw new IllegalStateException("short");', '        }', '        stock.save(current.withReserved(current.reserved() + qty));', '    }',
+    '    @Transactional', '    public void reserveOk(long productId, int qty) {', '        Stock current = stock.lock(productId);',
+    '        if (current.available() < qty) {', '            throw new IllegalStateException("short");', '        }', '        stock.save(current.withReserved(current.reserved() + qty));', '    }',
+    '    @Transactional', '    public void transfer(long productId, long fromWarehouse, long toWarehouse, int qty) {',
+    '        Stock source = stock.lock(productId, fromWarehouse);', '        Stock target = stock.lock(productId, toWarehouse);',
+    '        stock.save(source.withOnHand(source.onHand() - qty));', '        stock.save(target.withOnHand(target.onHand() + qty));', '    }',
+    '    @Transactional', '    public void transferOk(long productId, long fromWarehouse, long toWarehouse, int qty) {',
+    '        if (fromWarehouse == toWarehouse) {', '            throw new IllegalArgumentException("same");', '        }',
+    '        Stock source = stock.lock(productId, fromWarehouse);', '        Stock target = stock.lock(productId, toWarehouse);',
+    '        stock.save(source.withOnHand(source.onHand() - qty));', '        stock.save(target.withOnHand(target.onHand() + qty));', '    }',
+    '    @Transactional', '    public void receive(long productId, int cases) {', '        stock.addOnHand(productId, cases);', '    }',
+    '    @Transactional', '    public void receiveOk(long productId, int cases, Product p) {', '        stock.addOnHand(productId, cases * p.unitsPerCase());', '    }',
+    '    @Transactional', '    public void adjust(long productId, int delta) {', '        Stock current = stock.lock(productId);', '        int next = current.onHand() + delta;',
+    '        if (next < current.reserved()) {', '            throw new IllegalStateException("uncovered");', '        }', '        stock.save(current.withOnHand(next));', '    }',
+    '    @Transactional', '    public void count(long productId, int counted) {', '        Stock current = stock.lock(productId);', '        stock.save(current.withOnHand(counted));', '    }',
+    '    @Transactional', '    public void saveAll(List<Stock> rows) {', '        for (Stock r : rows) {', '            stock.save(r);', '        }', '    }',
+    '}', ''].join('\n'));
+  w('StockRepository.java', 'import org.springframework.stereotype.Repository;\n@Repository\npublic class StockRepository {\n    public Stock lock(long p) { return null; }\n    public Stock lock(long p, long w) { return null; }\n    public void save(Stock s) { }\n    public void addOnHand(long p, int units) { }\n}\n');
+  w('OrderRepository.java', 'import org.springframework.stereotype.Repository;\n@Repository\npublic class OrderRepository {\n    public Order find(long id) { return null; }\n    public void approve(long id) { }\n}\n');
+  const m = analyzer.analyze(dir);
+  const got = rule => m.findings.filter(f => f.rule === rule).map(f => f.method).sort();
+  assert.deepEqual(got('boxed-equality'), ['approve']);
+  assert.deepEqual(got('wrong-quantity-guard'), ['reserve']);
+  assert.deepEqual(got('self-transfer'), ['transfer']);
+  assert.deepEqual(got('unit-mismatch'), ['receive']);
+  assert.deepEqual(got('invariant-gap'), ['count']);
+  const loop = m.findings.find(f => f.rule === 'write-in-loop' && f.method === 'saveAll');
+  assert.ok(loop && loop.severity === 'info' && !/partial/.test(loop.message), 'a loop inside @Transactional is a note, not a partial-save warning');
+});
+
 test('findings report is a valid PDF with explanations and code', async () => {
   const { buildFindingsPdf } = require('../src/report');
   const m = analyzer.analyzeParent(FIX, {});
