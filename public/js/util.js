@@ -4,7 +4,9 @@ window.AL = window.AL || {};
 (function (AL) {
   const SVGNS = 'http://www.w3.org/2000/svg';
   AL.SVGNS = SVGNS;
-  AL.offline = !!window.ARCHLENS_OFFLINE;
+  // Embedded in another app (index.html?embed=1): no server, the model arrives by postMessage.
+  AL.embed = new URLSearchParams(location.search).get('embed') === '1' || !!window.ARCHLENS_EMBED;
+  AL.offline = !!window.ARCHLENS_OFFLINE || AL.embed;
 
   AL.$ = (sel, root) => (root || document).querySelector(sel);
   AL.$$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -199,6 +201,7 @@ window.AL = window.AL || {};
     if (!file) return;
     const gh = AL.githubUrl(svcId, file, line);
     if (gh) { window.open(gh, '_blank', 'noopener'); return; }
+    if (AL.embed) { AL.app.postToHost({ type: 'archlens:open', service: svc, file, line: line || null }); return; }
     if (AL.offline) { AL.toast(`${file}:${line || 1} (open in IDE needs the ArchLens server)`); return; }
     try {
       const r = await AL.api(`/api/open?${new URLSearchParams({ root: AL.serviceRoot(svcId), file, line: line || 1 })}`);

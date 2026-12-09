@@ -32,8 +32,8 @@
   const SEV_COLOR = { error: '#ef4444', warn: '#f59e0b', info: '#60a5fa' };
   function findingItem(f, sys) {
     return {
-      type: 'finding', id: f.id, node: f.node, label: `${f.component}.${f.method}()`, color: SEV_COLOR[f.severity], title: `${f.title}: ${f.message}`,
-      badge: `${sys && f.service ? f.service + ' ' : ''}:${f.line}`,
+      type: 'finding', id: f.id, node: f.node, label: f.method ? `${f.component}.${f.method}()` : (f.component || f.file || f.service || ''), color: SEV_COLOR[f.severity], title: `${f.title}: ${f.message}`,
+      badge: `${sys && f.service ? f.service + ' ' : ''}${f.line ? ':' + f.line : ''}`,
       text: `${f.title} ${f.message} ${f.component} ${f.method} ${f.file} ${f.service || ''} ${f.rule}`.toLowerCase()
     };
   }
@@ -69,15 +69,25 @@
       if (sys) for (const s of m.services) { const list = comps.filter(n => n.service === s.id); if (list.length) out.push({ key: 'c|' + s.id, label: s.name, depth: 0, items: [], children: byGroup(list, 'c|' + s.id, 1) }); }
       else out.push(...byGroup(comps, 'c', 0));
     } else if (SB.tab === 'findings') {
-      const fs = m.findings || [];
+      const all = (m.findings || []).filter(f => f.node);
       const SEV = [['error', 'Errors'], ['warn', 'Warnings'], ['info', 'Notes']];
-      for (const [s, label] of SEV) {
-        const list = fs.filter(f => f.severity === s);
-        if (!list.length) continue;
-        const byRule = new Map();
-        for (const f of list) { if (!byRule.has(f.title)) byRule.set(f.title, []); byRule.get(f.title).push(f); }
-        out.push({ key: 'f!|' + s, label: label, depth: 0, items: [], children: Array.from(byRule.entries()).map(([t, l]) => ({ key: `f!|${s}|${t}`, label: t, depth: 1, items: l.map(f => findingItem(f, sys)), children: [] })) });
-      }
+      const bySeverity = (fs, prefix, depth) => {
+        const groups = [];
+        for (const [s, label] of SEV) {
+          const list = fs.filter(f => f.severity === s);
+          if (!list.length) continue;
+          const byRule = new Map();
+          for (const f of list) { if (!byRule.has(f.title)) byRule.set(f.title, []); byRule.get(f.title).push(f); }
+          groups.push({ key: `${prefix}|${s}`, label, depth, items: [], children: Array.from(byRule.entries()).map(([t, l]) => ({ key: `${prefix}|${s}|${t}`, label: t, depth: depth + 1, items: l.map(f => findingItem(f, sys)), children: [] })) });
+        }
+        return groups;
+      };
+      // security findings come from a host (kind: 'security'); with any present, split the tab in two
+      const sec = all.filter(f => f.kind === 'security'), logic = all.filter(f => f.kind !== 'security');
+      if (sec.length) {
+        out.push({ key: 'f!sec', label: 'Security', depth: 0, items: [], children: bySeverity(sec, 'f!sec', 1) });
+        if (logic.length) out.push({ key: 'f!logic', label: 'Logic', depth: 0, items: [], children: bySeverity(logic, 'f!logic', 1) });
+      } else out.push(...bySeverity(logic, 'f!', 0));
     } else {
       const ext = m.nodes.filter(n => n.category === 'external');
       const shared = ext.filter(n => n.shared);

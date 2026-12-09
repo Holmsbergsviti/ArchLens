@@ -68,19 +68,25 @@
     badge(g, ln, vn.type === 'service' ? (AL.state.model.findings || []).filter(f => f.service === vn.svc.id) : (n.findings || []));
     return g;
   }
-  // count of errors and warnings on the top-right corner (notes are not shown on the map)
+  // counts of errors and warnings on the top-right corner (notes are not shown on the map):
+  // logic findings in red/amber, security findings (kind: 'security', added by a host) in a purple badge beside them
   function badge(g, ln, fs) {
     const bad = fs.filter(f => f.severity !== 'info');
-    if (!bad.length) return;
-    const sev = bad.some(f => f.severity === 'error') ? 'error' : 'warn';
-    const txt = String(bad.length);
-    const w = Math.max(18, 8 + txt.length * 7);
-    const b = S('g', { class: `fbadge sev-${sev}`, transform: `translate(${ln.w - w / 2 - 2},-7)` }, [
-      S('title', { text: bad.map(f => `${f.severity === 'error' ? '⛔' : '⚠'} ${f.method}(): ${f.title}`).slice(0, 12).join('\n') }),
-      S('rect', { x: -w / 2, y: -9, width: w, height: 18, rx: 9 }),
-      S('text', { x: 0, y: 4, text: txt })
-    ]);
-    g.appendChild(b);
+    const sec = bad.filter(f => f.kind === 'security'), logic = bad.filter(f => f.kind !== 'security');
+    let right = ln.w - 2;
+    for (const [list, cls, icon] of [[logic, '', ''], [sec, ' security', '🛡 ']]) {
+      if (!list.length) continue;
+      const sev = list.some(f => f.severity === 'error') ? 'error' : 'warn';
+      const txt = icon + list.length;
+      const w = Math.max(18, 8 + String(list.length).length * 7 + (icon ? 14 : 0));
+      const b = S('g', { class: `fbadge sev-${sev}${cls}`, transform: `translate(${right - w / 2},-7)` }, [
+        S('title', { text: list.map(f => `${f.severity === 'error' ? '⛔' : '⚠'} ${f.method ? f.method + '(): ' : ''}${f.title}`).slice(0, 12).join('\n') }),
+        S('rect', { x: -w / 2, y: -9, width: w, height: 18, rx: 9 }),
+        S('text', { x: 0, y: 4, text: txt })
+      ]);
+      g.appendChild(b);
+      right -= w + 4;
+    }
   }
 
   function drawContainer(lc) {

@@ -115,8 +115,27 @@
   };
   function showEmpty(on) { AL.$('#empty').classList.toggle('hidden', !on); }
 
+  // node.findings is rebuilt from the flat model.findings, so a host can add findings
+  // (for example security findings with kind: 'security') or drop some, by editing one list.
+  const SEV_RANK = { error: 0, warn: 1, info: 2 };
+  function syncFindings(m) {
+    if (!Array.isArray(m.findings)) return;
+    const byId = new Map(m.nodes.map(n => [n.id, n]));
+    for (const n of m.nodes) delete n.findings;
+    m.findings.forEach((f, i) => {
+      if (!f.id) f.id = `f${i + 1}`;
+      const n = f.node && byId.get(f.node);
+      if (!n) return;
+      if (!f.service) f.service = n.service;
+      if (!f.component && n.category === 'component') f.component = n.label;
+      (n.findings || (n.findings = [])).push(f);
+    });
+    for (const n of m.nodes) if (n.findings) n.findings.sort((a, b) => (SEV_RANK[a.severity] - SEV_RANK[b.severity]) || ((a.line || 0) - (b.line || 0)));
+  }
+
   A.setModel = async function (m, opts) {
     opts = opts || {};
+    syncFindings(m);
     const prev = AL.state;
     const keep = opts.keep && prev.model && prev.model.meta.mode === m.meta.mode;
     AL.state.model = m;
@@ -130,7 +149,7 @@
     AL.sidebar.render();
     AL.details.render();
     await A.relayout({ fit: !keep });
-    if (keep) AL.toast('Re-analysed');
+    if (keep && !opts.quiet) AL.toast('Re-analysed');
   };
   function selExists(sel) {
     if (sel.type === 'flow') return AL.idx.flows.has(sel.id);
@@ -253,6 +272,7 @@
       st.sel = sel;
       AL.player.unload();
     }
+    A.postToHost({ type: 'archlens:selected', node: sel && sel.type === 'node' ? sel.id : null });
     AL.sidebar.render();
     if (opts.from !== 'sidebar') AL.sidebar.reveal();
     AL.details.render();
@@ -445,7 +465,7 @@
       <h3>Logic checks</h3>
       <p>ArchLens also reads the logic inside every method: branches, loops, try/catch, returns, and the side effects each line causes (database writes, HTTP calls, published messages, mail). Click <b>▸ logic</b> next to a method to see it as a tree; lines with a finding are highlighted.</p>
       <p>On that tree it looks for likely bugs: a message sent before the data is saved or before the transaction commits, a remote call inside a transaction, database writes or queries inside loops, HTTP calls without a timeout, empty or log-only catch blocks, unreachable code and duplicate cases. A small built-in condition solver (an SMT-style checker for linear and boolean conditions) proves branches that can never run, else-parts that are dead, checks that are always true, and quantities such as stock or balance that can go negative.</p>
-      <p>Red and amber badges on the map count errors and warnings (<kbd>B</kbd> hides them). The <b>Findings</b> tab lists everything, notes included. These are hints from static analysis, not proofs about your whole program: the solver only answers “never” when it is sure, but rules can still flag code that is fine in context.</p>
+      <p>Red and amber badges on the map count errors and warnings (<kbd>B</kbd> hides them); a purple 🛡 badge counts security findings added by the app ArchLens is embedded in. The <b>Findings</b> tab lists everything, notes included. These are hints from static analysis, not proofs about your whole program: the solver only answers “never” when it is sure, but rules can still flag code that is fine in context.</p>
       <h3>Open in IDE</h3>
       <p>Line numbers open the file in a running IntelliJ IDEA (in the open project that contains it), otherwise in VS Code, otherwise in the default app. For a repository scanned from GitHub they open the file on github.com at the scanned commit.</p>
       <h3>GitHub</h3>
@@ -595,6 +615,28 @@
     }
   }
 
+  // ---------- embedding ----------
+  // A host page on the same origin loads index.html?embed=1 in an iframe and talks to it with postMessage:
+  //   viewer -> host  {type: 'archlens:ready'}                      once, when it can take a model
+  //   host -> viewer  {type: 'archlens:model', model}              show this model (again to refresh)
+  //   host -> viewer  {type: 'archlens:select', node}              select and centre a node
+  //   viewer -> host  {type: 'archlens:open', service, file, line} a line number was clicked
+  //   viewer -> host  {type: 'archlens:selected', node}            the user selected a node (null: cleared)
+  // Messages from any other window or origin are ignored.
+  A.postToHost = function (msg) {
+    if (AL.embed && window.parent !== window) window.parent.postMessage(msg, location.origin);
+  };
+  function initEmbed() {
+    document.body.classList.add('embed');
+    window.addEventListener('message', async ev => {
+      if (ev.source !== window.parent || ev.origin !== location.origin) return;
+      const d = ev.data || {};
+      if (d.type === 'archlens:model' && d.model && Array.isArray(d.model.nodes)) await A.setModel(d.model, { keep: !!AL.state.model, quiet: true });
+      else if (d.type === 'archlens:select' && d.node && AL.idx && AL.idx.nodes.get(d.node)) A.select({ type: 'node', id: d.node }, { center: true });
+    });
+    A.postToHost({ type: 'archlens:ready' });
+  }
+
   A.init = async function () {
     AL.render.defs();
     AL.camera.init();
@@ -610,6 +652,7 @@
     AL.sidebar.render();
     AL.details.render();
     if (AL.store.get('fullscreen', false)) A.toggleFullscreen(true);
+    if (AL.embed) { initEmbed(); return; }
     if (AL.offline && window.ARCHLENS_MODEL) { await A.setModel(window.ARCHLENS_MODEL); return; }
     const q = new URLSearchParams(location.search);
     const paths = q.getAll('path').filter(Boolean);
