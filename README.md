@@ -141,7 +141,7 @@ On that tree it looks for likely bugs:
 | Value used in the wrong unit | warning | A count of cases, packs, boxes, cartons, pallets… added to a stock or quantity without the project's pack size (`unitsPerCase`, `carton_size`, `unitsInBox`, …). |
 | Field written without the check used elsewhere | warning | One method refuses `onHand < reserved`, another sets `onHand` with no check. |
 
-A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it. It reports:
+A small built-in **condition solver** (SMT style, no dependencies) checks every branch condition against the checks that come before it on the same path, including early `return` / `throw` guards. It handles booleans, comparisons with constants, `null` checks and linear comparisons of numbers (difference logic over the reals), and it forgets what it knew about a variable once the code assigns it, and what it knew about a call's result (`if await is_cancelled(job)`) once the code awaits or makes a call that may change the answer. It reports:
 
 - **Condition can never be true** (error): for example `elif nights > 14` after `if nights > 7`.
 - **Else branch can never run** and **check is always true**.

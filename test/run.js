@@ -584,3 +584,27 @@ test('github: sign-in API keeps the token on the server', async () => {
     assert.equal(rebind, 403, 'DNS rebinding guard');
   } finally { global.fetch = realFetch; server.close(); }
 });
+
+test('solver: a call is asked again after work that may change its answer', () => {
+  const py = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-recheck-py-'));
+  fs.writeFileSync(path.join(py, 'requirements.txt'), 'fastapi\n');
+  fs.writeFileSync(path.join(py, 'jobs_service.py'), [
+    'class JobService:',
+    '    async def run(self, db, job):', '        if await was_cancelled(db, job):', '            return', '        result = await engine.run(job)',
+    '        if await was_cancelled(db, job):', '            return', '        save(result)', '',
+    '    def sync_run(self, job):', '        if is_stopped(job):', '            return', '        process(job)', '        if is_stopped(job):', '            return', '',
+    '    def price(self, nights, rate):', '        if nights > 7:', '            return rate * 0.9', '        log_it(nights)', '        if nights > 14:', '            return rate * 0.8', '        return rate', ''].join('\n'));
+  const m = analyzer.analyze(py);
+  const dead = m.findings.filter(f => f.rule === 'dead-branch').map(f => f.method);
+  assert.ok(!dead.includes('run'), 'awaited check repeated after other awaits is not dead');
+  assert.ok(!dead.includes('sync_run'), 'call result rechecked after a call that may change it is not dead');
+  assert.ok(dead.includes('price'), 'plain values still carry their facts across calls');
+
+  const js = fs.mkdtempSync(path.join(os.tmpdir(), 'archlens-recheck-js-'));
+  fs.writeFileSync(path.join(js, 'package.json'), JSON.stringify({ name: 'w', dependencies: { express: '4' } }));
+  fs.mkdirSync(path.join(js, 'src'));
+  fs.writeFileSync(path.join(js, 'src', 'jobService.js'), [
+    'class JobService {', '  async tick(job) {', '    if (await isCancelled(job)) return;', '    await step(job);', '    if (await isCancelled(job)) return;', '    done(job);', '  }', '}', 'module.exports = { JobService };', ''].join('\n'));
+  const mj = analyzer.analyze(js);
+  assert.ok(!mj.findings.some(f => f.rule === 'dead-branch'), 'JS: awaited re-check is not dead');
+});
