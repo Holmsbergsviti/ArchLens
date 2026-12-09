@@ -404,7 +404,7 @@
   // ---------- legend ----------
   function legend() {
     const box = AL.$('#legend');
-    const pref = Object.assign({ orient: 'vertical', collapsed: false }, AL.store.get('legend', {}));
+    const pref = Object.assign({ orient: 'vertical', collapsed: !!AL.embed }, AL.store.get('legend', {}));
     const apply = () => {
       box.className = `legend ${pref.orient}${pref.collapsed ? ' collapsed' : ''}`;
       AL.store.set('legend', pref);

@@ -171,7 +171,9 @@
     if (!list.length) return null;
     const c = s => list.filter(f => f.severity === s).length;
     const parts = [['error', c('error')], ['warn', c('warn')], ['info', c('info')]].filter(x => x[1]);
-    return sec('Logic checks', el('div', { class: 'f-summary' }, [
+    const sec_ = list.filter(f => f.kind === 'security').length;
+    return sec(sec_ ? 'Findings' : 'Logic checks', el('div', { class: 'f-summary' }, [
+      sec_ ? el('span', { class: 'f-mini security', text: `🛡 ${sec_} security` }) : null,
       ...parts.map(([s, k]) => el('span', { class: `f-mini sev-${s}`, text: `${SEV_ICON[s]} ${k} ${SEV_NAME[s].toLowerCase()}${k === 1 ? '' : 's'}` })),
       el('button', { class: 'link', text: 'Show in the Findings tab', onclick: () => AL.sidebar.setTab('findings') }),
       AL.offline ? null : el('button', { class: 'link', text: 'Download PDF report', onclick: () => AL.app.downloadReport() }),
