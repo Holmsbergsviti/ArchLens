@@ -169,6 +169,19 @@
     }
     AL.$('#model-stack').textContent = stack;
     document.title = m ? `${m.meta.name} — ArchLens` : 'ArchLens';
+    AL.$('#app').classList.toggle('no-model', !m);
+    AL.$$('.level, .toggle, #btn-export, #btn-reanalyse').forEach(b => { b.disabled = !m; });
+    const fb = AL.$('#btn-findings');
+    const fs = (m && m.findings) || [];
+    fb.classList.toggle('hidden', !m);
+    if (m) {
+      const errs = fs.filter(f => f.severity === 'error').length, warns = fs.filter(f => f.severity === 'warn').length;
+      fb.className = `hbtn findings-btn${errs ? ' sev-error' : warns ? ' sev-warn' : fs.length ? ' sev-info' : ' sev-none'}`;
+      fb.innerHTML = '';
+      fb.append(AL.el('span', { class: 'fb-ico', text: fs.length ? '⚠' : '✓' }), AL.el('span', { class: 'fb-n', text: String(fs.length) }), AL.el('span', { class: 'hl', text: fs.length === 1 ? ' finding' : ' findings' }));
+      fb.title = fs.length ? `${AL.plural(errs, 'error')}, ${AL.plural(warns, 'warning')}, ${AL.plural(fs.length - errs - warns, 'note')} from the logic checks. Click to list them.` : 'The logic checks found nothing suspicious';
+    }
+    A.syncPlayHint();
     AL.$$('.level').forEach(b => b.classList.toggle('active', +b.dataset.level === AL.state.level));
     AL.$$('.toggle').forEach(b => b.classList.toggle('active', !!AL.state.toggles[b.dataset.toggle]));
     const bc = AL.$('#breadcrumb');
@@ -180,6 +193,12 @@
       bc.append(AL.el('a', { text: m.meta.mode === 'system' ? m.meta.name : 'Landscape', onclick: () => A.collapse() }), ' › ', AL.el('b', { text: s ? s.name : '' }), AL.el('span', { style: 'color:var(--dim);margin-left:8px', text: 'Esc to go back' }));
     }
   }
+
+  // the "Play a flow" button shows while a project with flows is open and nothing is playing
+  A.syncPlayHint = function () {
+    const m = AL.state.model;
+    AL.$('#btn-play-hint').classList.toggle('hidden', !m || !m.flows.length || !!AL.player.flow);
+  };
 
   // ---------- layout ----------
   A.relayout = async function (opts) {
@@ -404,19 +423,25 @@
   // ---------- legend ----------
   function legend() {
     const box = AL.$('#legend');
-    const pref = Object.assign({ orient: 'vertical', collapsed: !!AL.embed }, AL.store.get('legend', {}));
+    // collapsed by default when embedded and on small screens, where the open legend would cover the map
+    const small = AL.embed || window.innerHeight < 820 || window.innerWidth < 1280;
+    const pref = Object.assign({ orient: 'vertical', collapsed: small }, AL.store.get('legend', {}));
     const apply = () => {
       box.className = `legend ${pref.orient}${pref.collapsed ? ' collapsed' : ''}`;
       AL.store.set('legend', pref);
       orientBtn.textContent = pref.orient === 'vertical' ? '⇔' : '⇕';
-      orientBtn.title = pref.orient === 'vertical' ? 'Show as a bottom bar' : 'Show as a vertical panel';
-      colBtn.textContent = pref.collapsed ? '+' : '–';
-      colBtn.title = pref.collapsed ? 'Expand legend' : 'Collapse legend';
+      orientBtn.title = pref.orient === 'vertical' ? 'Show as a bar along the bottom' : 'Show as a panel on the left';
+      orientBtn.classList.toggle('hidden', pref.collapsed);
+      colBtn.textContent = pref.collapsed ? '▴' : '▾';
+      colBtn.title = pref.collapsed ? 'Show what the colours and arrows mean' : 'Hide the legend';
+      title.title = colBtn.title;
     };
     const orientBtn = AL.el('button', { onclick: () => { pref.orient = pref.orient === 'vertical' ? 'horizontal' : 'vertical'; apply(); } });
-    const colBtn = AL.el('button', { onclick: () => { pref.collapsed = !pref.collapsed; apply(); } });
+    const flip = () => { pref.collapsed = !pref.collapsed; apply(); };
+    const colBtn = AL.el('button', { onclick: ev => { ev.stopPropagation(); flip(); } });
+    const title = AL.el('span', { class: 'lg-title', text: 'Legend', onclick: flip });
     box.innerHTML = '';
-    box.appendChild(AL.el('div', { class: 'legend-head' }, [AL.el('span', { text: 'Legend' }), AL.el('span', { class: 'grow' }), orientBtn, colBtn]));
+    box.appendChild(AL.el('div', { class: 'legend-head' }, [title, AL.el('span', { class: 'grow' }), orientBtn, colBtn]));
     const rows = AL.el('div', { class: 'legend-rows' });
     for (const k of AL.TYPE_ORDER) {
       const t = AL.TYPES[k];
@@ -449,6 +474,10 @@
     const kb = s => s.split(/\s+/).filter(Boolean).map(k => `<kbd>${AL.esc(k)}</kbd>`).join(' ');
     const types = AL.TYPE_ORDER.map(k => `<tr><td><span style="color:${AL.TYPES[k].color}">━━</span> ${AL.TYPES[k].name}</td><td>${AL.esc(AL.TYPES[k].anim)}</td></tr>`).join('');
     b.innerHTML = `
+      <p class="help-top">New here? <button class="link" id="help-tips">Show the Getting started tips</button> in the right-hand panel.</p>
+      <h3>Where things are</h3>
+      <p><b>Top bar:</b> <b>View</b> switches the level of detail, <b>Show</b> turns internal calls, unused components, arrow labels and bug badges on or off. The <b>findings</b> button lists likely bugs, <b>Export</b> downloads a PDF report, an offline HTML viewer, an SVG or JSON, <b>GitHub</b> scans a repository and <b>Open folder</b> maps a folder on this computer.</p>
+      <p><b>Left:</b> search and the Flows, Components, External and Findings lists. <b>Right:</b> details of whatever is selected. <b>Map:</b> Play a flow at the top, the legend bottom left, zoom and the minimap bottom right.</p>
       <h3>What you see</h3>
       <p>ArchLens reads the source and configuration of a project and draws its architecture: entry points (HTTP endpoints, message consumers, scheduled tasks, startup hooks), the components behind them, and the databases, topics, external systems, mail servers and identity providers they use.</p>
       <p>Components are grouped by module or package inside their service. Dashed boxes are <b>unused</b>: nothing reachable from an entry point calls them. Orange borders mark topics and queues <b>shared</b> by several services.</p>
@@ -537,6 +566,21 @@
     else if (kind === 'pdf') A.downloadReport();
   };
 
+  // shortcuts used by the header, the tips card and the help
+  A.showFindings = function () {
+    if (A.isFullscreen()) A.toggleFullscreen(false);
+    AL.sidebar.setTab('findings');
+    if (!AL.state.toggles.findings) A.setToggle('findings', true);
+  };
+  A.playFirstFlow = function () {
+    const list = flowOrder(); if (!list.length) return;
+    const sel = AL.state.sel;
+    const f = sel && sel.type === 'flow' ? AL.idx.flows.get(sel.id) : list[0];
+    if (AL.sidebar.tab !== 'flows') AL.sidebar.setTab('flows');
+    if (!sel || sel.id !== f.id) A.select({ type: 'flow', id: f.id }, { center: true });
+    setTimeout(() => { if (AL.player.flow && !AL.player.playing) AL.player.toggle(); }, 350);
+  };
+
   // ---------- hotkeys ----------
   function flowOrder() {
     // sidebar order: e2e first, then per service / kind
@@ -602,16 +646,20 @@
     document.addEventListener('click', ev => { if (!ev.target.closest('.menu-wrap')) AL.$('#export-menu').classList.add('hidden'); });
     AL.$('#btn-reanalyse').addEventListener('click', A.reanalyse);
     AL.$('#load-cancel').addEventListener('click', () => { if (L.onCancel) L.onCancel(); });
-    AL.$('#btn-open').addEventListener('click', () => AL.picker.open());
+    AL.$('#btn-open').addEventListener('click', async () => { await AL.picker.open(); AL.picker.setTab('folders'); });
+    AL.$('#btn-github').addEventListener('click', async () => { await AL.picker.open(); AL.picker.setTab('github'); });
+    AL.$('#btn-findings').addEventListener('click', () => A.showFindings());
+    AL.$('#btn-play-hint').addEventListener('click', () => A.playFirstFlow());
     AL.$('#btn-empty-open').addEventListener('click', () => AL.picker.open());
     AL.$('#btn-empty-github').addEventListener('click', async () => { await AL.picker.open(); AL.picker.setTab('github'); });
     AL.$('#btn-fullscreen').addEventListener('click', () => A.toggleFullscreen());
+    AL.$('#btn-exit-fs').addEventListener('click', () => A.toggleFullscreen(false));
     AL.$('#btn-help').addEventListener('click', () => A.toggleHelp());
     AL.$$('[data-close]').forEach(b => b.addEventListener('click', () => { const id = b.dataset.close; if (id === 'help') A.toggleHelp(false); else AL.$('#' + id).classList.add('hidden'); }));
     AL.$('#help').addEventListener('mousedown', ev => { if (ev.target.id === 'help') A.toggleHelp(false); });
     if (AL.offline) {
       document.body.classList.add('offline');
-      ['#btn-reanalyse', '#btn-open', '#btn-empty-open', '#btn-empty-github'].forEach(s => AL.$(s).classList.add('online-only'));
+      ['#btn-reanalyse', '#btn-open', '#btn-github', '#btn-empty-open', '#btn-empty-github'].forEach(s => AL.$(s).classList.add('online-only'));
     }
   }
 
@@ -650,6 +698,7 @@
     initCanvas();
     legend();
     help();
+    AL.$('#help-tips').addEventListener('click', () => { AL.store.set('tipsHidden', false); A.toggleHelp(false); A.select(null); AL.details.render(); });
     document.addEventListener('keydown', onKey);
     header();
     AL.sidebar.render();

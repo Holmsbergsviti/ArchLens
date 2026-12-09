@@ -112,7 +112,7 @@
   function itemEl(it) {
     const e = el('div', { class: `item${it.unused ? ' unused' : ''}${isSel(it) ? ' selected' : ''}`, 'data-type': it.type, 'data-id': it.id, title: it.title || it.label }, [
       it.verb ? el('span', { class: 'verb', text: it.verb }) : el('span', { class: 'dot', style: `background:${it.color}` }),
-      el('span', { class: 'label', text: it.label }),
+      it.type === 'finding' ? el('span', { class: 'label' }, it.label.split(/(?<=\.)/).flatMap((p, i) => i ? [el('wbr'), p] : [p])) : el('span', { class: 'label', text: it.label }),
       it.badge ? el('span', { class: 'badge', text: it.badge }) : null
     ]);
     if (it.type === 'finding') e.addEventListener('click', () => AL.app.select({ type: 'node', id: it.node }, { center: true, from: 'sidebar', finding: it.id }));
@@ -123,7 +123,7 @@
 
   function groupEl(g, searching) {
     const folded = !searching && SB.folded.has(g.key);
-    const head = el('div', { class: 'sgroup-head' }, [el('span', { class: 'chev', text: '▾' }), el('span', { text: g.label }), el('span', { class: 'n', text: String(count(g)) })]);
+    const head = el('div', { class: 'sgroup-head' }, [el('span', { class: 'chev', text: '▾' }), el('span', { class: 't', text: g.label, title: g.label }), el('span', { class: 'n', text: String(count(g)) })]);
     const body = el('div', { class: 'sgroup-body' });
     const wrap = el('div', { class: `sgroup depth${g.depth}${folded ? ' folded' : ''}`, 'data-key': g.key }, [head, body]);
     head.addEventListener('click', () => { if (SB.folded.has(g.key)) SB.folded.delete(g.key); else SB.folded.add(g.key); AL.store.set('folded', Array.from(SB.folded)); SB.render(); });

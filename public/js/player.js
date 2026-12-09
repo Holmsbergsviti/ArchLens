@@ -30,6 +30,7 @@
   function ui() {
     const bar = AL.$('#player');
     bar.classList.toggle('hidden', !P.flow);
+    if (AL.app && AL.app.syncPlayHint) AL.app.syncPlayHint();
     if (!P.flow) return;
     const n = P.flow.steps.length;
     AL.$('#pl-status').textContent = `Step ${Math.max(0, P.idx + 1)} / ${n}`;

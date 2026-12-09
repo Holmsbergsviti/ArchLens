@@ -181,6 +181,26 @@
     ]));
   }
 
+  // "Getting started" card on the overview: one-click entry points to the main features
+  function tipsCard(m) {
+    if (AL.store.get('tipsHidden', false)) return null;
+    const fs = m.findings || [];
+    const tip = (ico, title, text, label, fn) => el('li', {}, [
+      el('span', { class: 'tip-ico' }, [ico]),
+      el('span', { class: 'tip-body' }, [el('b', { text: title }), el('span', { class: 'msub', text })]),
+      label ? el('button', { class: 'small', text: label, onclick: fn }) : null
+    ]);
+    const list = el('ul', { class: 'tips-list' }, [
+      m.flows.length ? tip('▶', 'Play a flow', 'Watch a request travel through the map step by step.', 'Play', () => AL.app.playFirstFlow()) : null,
+      tip('⚠', `Findings (${fs.length})`, 'Likely bugs from the logic checks, with the line and a fix.', 'Show', () => AL.app.showFindings()),
+      AL.offline ? null : tip('⇩', 'PDF report', 'All findings in one file to share. More formats under Export.', 'Download', () => AL.app.downloadReport()),
+      AL.offline ? null : tip(AL.$('#btn-github .ico').cloneNode(true), 'Scan a GitHub repo', 'Sign in and map any repository you can access.', 'GitHub', async () => { await AL.picker.open(); AL.picker.setTab('github'); }),
+      tip('⌨', 'Shortcuts', 'Press 1 2 3 for the levels, / to search, ? for all keys.', 'Help', () => AL.app.toggleHelp(true))
+    ]);
+    const close = el('button', { class: 'close tips-x', title: 'Hide these tips (they come back from the Help window)', text: '×', onclick: () => { AL.store.set('tipsHidden', true); D.render(); } });
+    return el('div', { class: 'tips' }, [el('div', { class: 'tips-head' }, [el('span', { text: 'Getting started' }), close]), list]);
+  }
+
   // ---------- views ----------
   function systemView(m) {
     const out = head(m.meta.mode === 'system' ? 'System' : 'Service', m.meta.name, null, () => AL.camera.fit(true));
@@ -333,6 +353,7 @@
     else if (sel.type === 'edge') { const le = AL.render.layout && AL.render.layout.edges.get(sel.id); kids = le ? edgeView(le.ve) : systemView(m); }
     else if (sel.type === 'flow') kids = flowView(AL.idx.flows.get(sel.id));
     det.classList.toggle('empty-details', !sel);
+    if (!sel) { const t = tipsCard(m); if (t) body.appendChild(t); }
     for (const k of kids || []) if (k) body.appendChild(k);
     body.scrollTop = 0;
     const cur = AL.state.finding && body.querySelector('.finding.cur');

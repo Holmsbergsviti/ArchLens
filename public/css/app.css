@@ -442,3 +442,139 @@ button.link:hover { text-decoration: underline; }
 .gh-actions .grow { flex: 1; color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gh-actions select { max-width: 220px; }
 .gh-note { color: var(--dim); font-size: 11.5px; }
+
+/* ---------- UI polish: header groups, stage controls, tips, responsive layout ---------- */
+button:focus { outline: none; }
+button:focus-visible, .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.header button { white-space: nowrap; }
+.header { gap: 8px; }
+.brand { flex: none; }
+.title-block { flex: 0 1 auto; max-width: 260px; }
+.hgroup { display: flex; align-items: center; gap: 6px; flex: none; }
+.hcap { font-size: 10px; text-transform: uppercase; letter-spacing: .6px; color: var(--dim); font-weight: 600; }
+.levels button, .toggles button { display: inline-flex; align-items: center; gap: 4px; height: 28px; }
+.levels button b { margin-right: 0; }
+.toggles button.active::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.toggles button[data-toggle=findings].active::before { background: #f87171; }
+.header button:disabled { opacity: .4; }
+.hbtn { display: inline-flex; align-items: center; gap: 6px; height: 30px; flex: none; }
+.hbtn.icon { width: 30px; justify-content: center; padding: 0; }
+.hbtn .ico, .zoom-ctl .ico { width: 15px; height: 15px; flex: none; }
+.hbtn .caret { font-size: 10px; color: var(--muted); }
+.hsep { width: 1px; height: 22px; background: var(--line2); flex: none; }
+.findings-btn { font-weight: 600; }
+.findings-btn .fb-ico { font-size: 12px; }
+.findings-btn .hl { font-weight: 500; margin-left: -4px; }
+.findings-btn.sev-error { border-color: #7f1d1d; background: rgba(127,29,29,.35); color: #fecaca; }
+.findings-btn.sev-warn { border-color: #92400e; background: rgba(120,53,15,.3); color: #fde68a; }
+.findings-btn.sev-info { border-color: #1e3a5f; background: rgba(30,58,95,.35); color: #bfdbfe; }
+.findings-btn.sev-none { color: #86efac; }
+.menu { top: 36px; min-width: 250px; }
+.menu button { display: flex; flex-direction: column; gap: 1px; }
+.menu button b { font-weight: 600; }
+.menu button small { color: var(--muted); font-size: 11.5px; }
+
+/* zoom: one compact bar sitting on top of the minimap */
+.zoom-ctl { right: 12px; bottom: 150px; flex-direction: row; gap: 0; background: rgba(21,28,39,.94); border: 1px solid var(--line2); border-radius: 8px; overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+.zoom-ctl button { width: 32px; height: 28px; border: none; border-radius: 0; background: none; display: inline-flex; align-items: center; justify-content: center; font-size: 16px; line-height: 1; }
+.zoom-ctl button + button { border-left: 1px solid var(--line2); }
+.zoom-ctl button:hover { background: var(--panel2); color: var(--accent); }
+
+/* legend: a small pill when collapsed */
+.legend.collapsed { width: auto; padding: 5px 6px 5px 10px; }
+.legend.collapsed.horizontal { right: auto; }
+.legend .lg-title { cursor: pointer; }
+.legend .lg-title:hover { color: var(--text); }
+.legend-head button { min-width: 22px; height: 20px; line-height: 18px; }
+
+/* "Play a flow" button where the player bar appears */
+.play-hint { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; z-index: 7; display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px 6px 10px; border-radius: 18px; background: rgba(29,53,87,.95); border-color: #2c5282; color: var(--text); box-shadow: 0 6px 22px rgba(0,0,0,.4); white-space: nowrap; }
+.play-hint .pi { display: inline-flex; width: 18px; height: 18px; border-radius: 50%; background: var(--accent2); color: #fff; font-size: 9px; align-items: center; justify-content: center; padding-left: 1px; }
+.play-hint:hover { background: #22406a; }
+.breadcrumb { max-width: calc(50% - 90px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* no project: hide the map tools */
+.app.no-model .legend, .app.no-model .zoom-ctl, .app.no-model .minimap, .app.no-model .fold-row, .app.no-model .tabs { display: none; }
+.app.no-model { grid-template-columns: 0 1fr 0; }
+.app.no-model .details, .app.no-model .sidebar { display: none; }
+.app.fullscreen .zoom-ctl { bottom: 12px; }
+.empty-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.empty-hint { font-size: 12px; margin: 14px 0 0; }
+
+/* sidebar: long group names and finding labels */
+.sgroup-head .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sgroup-head .n { margin-left: 0; flex: none; }
+.item[data-type=finding] { align-items: flex-start; flex-wrap: wrap; row-gap: 1px; }
+.item[data-type=finding] .label { flex: 1 1 130px; }
+.item[data-type=finding] .dot { margin-top: 6px; }
+.item[data-type=finding] .badge { margin-top: 2px; }
+.item[data-type=finding] .label { white-space: normal; overflow-wrap: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tabs { gap: 0; }
+.tab { padding: 8px 4px; }
+
+/* details: getting started card */
+.tips { border: 1px solid #2c5282; background: rgba(29,53,87,.28); border-radius: 10px; padding: 8px 10px 4px; margin: 0 0 14px; }
+.tips-head { display: flex; align-items: center; font: 600 11px var(--font); text-transform: uppercase; letter-spacing: .7px; color: #93c5fd; }
+.tips-head span { flex: 1; }
+.tips-x { font-size: 17px; line-height: 1; padding: 0 4px; }
+.tips-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.tips-list li { display: flex; align-items: center; gap: 9px; padding: 6px 0; border-top: 1px solid rgba(44,82,130,.35); }
+.tips-list li:first-child { border-top: none; }
+.tip-ico { flex: none; width: 22px; height: 22px; border-radius: 6px; background: rgba(59,130,246,.18); color: #93c5fd; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.tip-body { flex: 1; min-width: 0; font-size: 12.5px; }
+.tip-body b { display: block; font-weight: 600; }
+.tips-list button { flex: none; }
+.help-top { column-span: all; background: rgba(29,53,87,.3); border: 1px solid #2c5282; border-radius: 8px; padding: 6px 10px; }
+
+/* the stage is a size container so the map tools can adapt to the space they have */
+.stage { container: stage / size; }
+.tip-ico svg { width: 13px; height: 13px; }
+.tab:focus-visible { outline-width: 1px; outline-offset: -2px; }
+@container stage (max-width: 560px) {
+  .minimap { display: none; }
+  .zoom-ctl { bottom: 12px; }
+  .legend.horizontal { right: 128px; }
+  .legend.horizontal .legend-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container stage (max-width: 480px) {
+  .play-hint .hl { display: none; }
+  .play-hint { padding: 6px; }
+}
+@container stage (max-height: 560px) {
+  .minimap { display: none; }
+  .zoom-ctl { bottom: 12px; }
+  .legend.vertical:not(.collapsed) { bottom: 12px; top: 56px; overflow: auto; }
+}
+
+/* responsive header and panels */
+@media (max-width: 1500px) {
+  .brand span { display: none; }
+}
+@media (max-width: 1360px) {
+  :root { --side-w: 270px; --details-w: 330px; }
+  .hcap { display: none; }
+  .title-block { max-width: 180px; }
+  .tab { display: flex; flex-direction: column; align-items: center; line-height: 1.25; padding: 6px 2px; }
+}
+@media (max-width: 1200px) {
+  .levels .lv-name { display: none; }
+  .levels button { padding: 5px 11px; }
+  #btn-open .hl, #btn-github .hl { display: none; }
+  #btn-open, #btn-github { width: 30px; padding: 0; justify-content: center; }
+}
+@media (max-width: 1060px) {
+  :root { --side-w: 240px; --details-w: 300px; }
+  .title-block { max-width: 130px; }
+  .findings-btn .hl, #btn-export .hl { display: none; }
+  .tip-body .msub { display: none; }
+}
+@media (max-width: 900px) {
+  :root { --side-w: 220px; --details-w: 270px; }
+  .toggles button { padding: 5px 7px; }
+  .hsep { display: none; }
+  .title-block { display: none; }
+}
+
+.exit-fs { display: none; position: absolute; left: 12px; top: 12px; z-index: 9; background: rgba(21,28,39,.94); box-shadow: 0 4px 16px rgba(0,0,0,.3); }
+.app.fullscreen .exit-fs { display: inline-flex; }
+.app.fullscreen .breadcrumb { left: 150px; }
